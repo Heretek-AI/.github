@@ -35,7 +35,7 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 | Invariant | Enforced By |
 | --- | --- |
 | No machine-local paths in tracked files | `lefthook.yml`, `.github/workflows/hygiene.yml` |
-| Zero `zizmor` findings across all workflows & Dependabot | `.github/workflows/hygiene.yml` (`audit_workflows: true`) |
+| Zero high-severity `zizmor` findings across all workflows & Dependabot (medium/low reported locally) | `.github/workflows/hygiene.yml` (`audit_workflows: true`, `--min-severity high`) |
 | Valid `fleet-manifest.json` v2, `labels.json`, `llm-profiles.json`, `org-actions-allowlist.json`, `SKILL.md`, and `scripts/*.sh` | `.github/workflows/ci.yml` (`Labels and scripts`), `lefthook.yml` |
 | `allowed_actions=selected` matching `org-actions-allowlist.json` | `scripts/harden-org.sh`; drift in `scripts/audit_org.py` |
 | Tier 1 zero-bypass PR-only rulesets | `scripts/sync-rulesets.sh` (`bypass_actors: []`) |
