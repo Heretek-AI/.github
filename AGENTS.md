@@ -13,6 +13,7 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 | Reusable workflows | `.github/workflows/{hygiene,ocr-review,resolve-runner,security-scan,sast-semgrep,code-quality,secfoo-audit}.yml` | `uvx "zizmor@1.30.1" --format=plain .` |
 | Shared Agent Skills | `skills/*/SKILL.md` | `bash scripts/validate-skills.sh` |
 | Lefthook v2 stack profiles | `templates/lefthook/*.yml` | Synced to fleet via `scripts/sync-fleet.sh` |
+| CodeRabbit review config | `templates/configs/coderabbit.yaml` (`.coderabbit.yaml` at root) | Synced to fleet via `scripts/sync-fleet.sh` |
 | Tier 1 branch & tag rulesets (zero-bypass, PR-only) | `templates/rulesets/tier1-{main,tags}.json` | `bash scripts/sync-rulesets.sh [--dry-run]` (reconciles existing rulesets) |
 | Org security, Actions allowlist, OIDC, code-security & scoping baseline | `scripts/harden-org.sh` | `bash scripts/harden-org.sh [--dry-run]` |
 | Org custom properties | `scripts/sync-custom-properties.sh` | `bash scripts/sync-custom-properties.sh [--dry-run]` |
@@ -24,6 +25,7 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 - **Self-repository workflow calls:** Use GitHub's `$/...` syntax (`uses: $/.github/workflows/hygiene.yml`), NOT `./...` — `zizmor@1.30.1` enforces `$/...` in CI.
 - **Action SHA pinning:** `sha_pinning_required: true` is enforced at the org level. Always pin third-party actions to full 40-char commit SHAs (Dependabot bumps them weekly with a 7-day cooldown).
 - **Fleet action pinning:** `scripts/sync-fleet.sh` resolves third-party action tags to full 40-char commit SHAs and rewrites them; never hand-pin only some repositories.
+- **CodeRabbit review scope:** `scripts/sync-fleet.sh` seeds `.coderabbit.yaml` (`inheritance: true` plus the `org-sync` `ignore_title_keywords` entry) into every repository, so automated `chore(org-sync): ...` PRs are skipped by CodeRabbit auto-review while human PRs are still reviewed. Repo-local configs inherit organization defaults, and a custom `.coderabbit.yaml` without the `Managed by Heretek-AI/.github fleet-sync` marker is never overwritten.
 - **Upstream-tracking forks:** a repository can set `"sync_workflows": false` in `fleet-manifest.json` to skip `scripts/sync-fleet.sh`'s `.github/workflows` sync and action pinning (labels, Agent Skills, Lefthook, `.editorconfig`, and `.gitignore` still sync). `ProxmoxVE` does so because its `Upstream files untouched` guard requires inherited upstream workflow files to stay pristine; treat upstream workflow findings there (`pull_request_target`, App-token permissions) as accepted upstream risk, not org drift.
 - **Secret visibility migration:** org secret visibility `all` -> `selected` requires a one-time UI re-scope because the API cannot change visibility without re-uploading the value.
 - **Shallow-clone fleet sync:** `scripts/sync-fleet.sh` uses `--force-with-lease="$sync_branch:$remote_sha"` via `git ls-remote`; never revert to bare `--force-with-lease` on `--depth=1` clones.

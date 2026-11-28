@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Propagate standardized Agent Skills, Lefthook v2 configs, .editorconfig,
-# org-managed hygiene/OCR workflow callers, workflow/action SHA pins, and labels
-# from Heretek-AI/.github to target repositories via idempotent DCO-signed PRs.
+# .coderabbit.yaml, org-managed hygiene/OCR workflow callers, workflow/action
+# SHA pins, and labels from Heretek-AI/.github to target repositories via
+# idempotent DCO-signed PRs.
 # Repositories that track an upstream project can set `sync_workflows: false`
 # in fleet-manifest.json to keep upstream workflow files untouched.
 #
@@ -208,6 +209,23 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
     cp "$root/templates/configs/.gitattributes" "$clone_dir/.gitattributes"
   fi
 
+  # Seed the managed CodeRabbit config so automated org-sync PRs are excluded
+  # from auto-review: CodeRabbit threads otherwise block the Tier 1
+  # required_review_thread_resolution gate. This is a repo-local config file,
+  # not an upstream workflow, so it is seeded for every repository including
+  # sync_workflows: false forks. The template sets inheritance: true so
+  # organization defaults and UI overrides survive; a custom file without the
+  # managed marker is never overwritten.
+  coderabbit_marker="Managed by Heretek-AI/.github fleet-sync"
+  if [ ! -f "$clone_dir/.coderabbit.yaml" ]; then
+    cp "$root/templates/configs/coderabbit.yaml" "$clone_dir/.coderabbit.yaml"
+    echo "$repo_name: seeded .coderabbit.yaml from templates/configs/coderabbit.yaml"
+  elif grep -qF "$coderabbit_marker" "$clone_dir/.coderabbit.yaml"; then
+    cp "$root/templates/configs/coderabbit.yaml" "$clone_dir/.coderabbit.yaml"
+  else
+    echo "::notice::$full_repo has a custom .coderabbit.yaml without the fleet-sync marker; leaving it unchanged."
+  fi
+
   # 5. Sync canonical Agent Skills into .agents/skills/ and harness symlinks
   mkdir -p "$clone_dir/.agents/skills"
   for skill_dir in "$root"/skills/*/; do
@@ -321,6 +339,7 @@ Automated organization standardization sync from \`Heretek-AI/.github@${source_s
 
 - Updates \`lefthook.yml\` to the \`${profile}\` Lefthook v2 job profile
 - Seeds \`.editorconfig\` if absent
+- Seeds \`.coderabbit.yaml\` with \`inheritance: true\` and the \`org-sync\` title keyword so org-sync PRs are excluded from CodeRabbit auto-review (custom files without the managed marker are left alone)
 - Syncs shared Agent Skills under \`.agents/skills/\` (with \`.opencode/skills\`, \`.claude/skills\`, and \`.github/skills\` discovery symlinks)
 - Ensures baseline \`hygiene.yml\` / \`ocr.yml\` callers and bumps reusable workflow pins (\`Heretek-AI/.github/.github/workflows/*\`) to \`${source_sha}\` (skipped when the repository sets \`sync_workflows: false\`)
 - Pins third-party action and reusable-workflow \`uses:\` refs to full-length commit SHAs (org \`sha_pinning_required\`)
