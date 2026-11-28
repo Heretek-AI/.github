@@ -795,7 +795,13 @@ def check_repo(
             )
         )
 
-    if not is_tracked_fork:
+    # Upstream-tracking forks set sync_workflows: false so inherited workflow
+    # files stay byte-identical to upstream. Their pins cannot be fixed without
+    # failing the upstream-file guard, so treat them like tracked forks here.
+    skips_workflow_supply_chain = is_tracked_fork or (
+        entry is not None and entry.get("sync_workflows") is False
+    )
+    if not skips_workflow_supply_chain:
         info["supply_chain"].extend(check_supply_chain(org, name, cache))
 
     if custom_schema_defined:
@@ -1069,6 +1075,17 @@ def audit_org(manifest: dict[str, Any]) -> dict[str, Any]:
         findings["hygiene_gaps"].append(
             f"tracked forks {fork_names} are excluded from strict repo-security "
             "and supply-chain checks (not fleet-sync managed)"
+        )
+
+    upstream_forks = sorted(
+        name for name, entry in managed.items() if entry.get("sync_workflows") is False
+    )
+    if upstream_forks:
+        upstream_names = ", ".join(f"`{name}`" for name in upstream_forks)
+        findings["hygiene_gaps"].append(
+            f"upstream-tracking {upstream_names} sets `sync_workflows: false`; "
+            "inherited workflow pinning and App-token scoping are accepted "
+            "upstream risk and are excluded from strict supply-chain checks"
         )
 
     now = datetime.now(timezone.utc)
