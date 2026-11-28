@@ -59,6 +59,12 @@ jobs:
           if git grep -nIE "$PATTERN" -- "${specs[@]}"; then
             echo "::error::Machine-local paths found in tracked files. Use repo-relative paths, or owner/name for another repository."
             exit 1
+          else
+            scan_status=$?
+            if [ "$scan_status" -ne 1 ]; then
+              echo "::error::Machine-local path scan failed (git grep exit $scan_status)."
+              exit "$scan_status"
+            fi
           fi
           echo "No machine-local paths in tracked files."
 
