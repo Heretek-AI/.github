@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Propagate standardized Agent Skills, Lefthook v2 configs, .editorconfig,
-# starter hygiene/OCR workflows, workflow/action SHA pins, and labels from
-# Heretek-AI/.github to target repositories via idempotent DCO-signed PRs.
+# org-managed hygiene/OCR workflow callers, workflow/action SHA pins, and labels
+# from Heretek-AI/.github to target repositories via idempotent DCO-signed PRs.
+# Repositories that track an upstream project can set `sync_workflows: false`
+# in fleet-manifest.json to keep upstream workflow files untouched.
 #
 # Usage:
 #   scripts/sync-fleet.sh [--dry-run] [--repo <repo-name>] [--tier <1|2>]
@@ -129,7 +131,7 @@ fi
 
 echo "=== Heretek-AI Fleet Sync v2 (@$short_sha, dry_run=$dry_run, tier=${filter_tier:-all}) ==="
 
-while IFS=$'\t' read -r repo_name tier profile actions_enabled; do
+while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; do
   if [ -n "$filter_repo" ] && [ "$repo_name" != "$filter_repo" ]; then
     continue
   fi
@@ -138,7 +140,7 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled; do
   fi
 
   full_repo="$org/$repo_name"
-  echo "--- Processing $full_repo (tier=$tier, profile=$profile, actions_enabled=$actions_enabled) ---"
+  echo "--- Processing $full_repo (tier=$tier, profile=$profile, actions_enabled=$actions_enabled, sync_workflows=$sync_workflows) ---"
 
   # Skip archived repositories defensively
   is_archived="$(gh api "/repos/$full_repo" --jq '.archived' 2>/dev/null || echo "true")"
@@ -203,20 +205,30 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled; do
     printf '\n# Fleet-managed Agent Skills are tracked\n!.agents/\n' >>"$clone_dir/.gitignore"
   fi
 
-  # 6. For workflow-enabled repos, sync .github/actionlint.yaml, bootstrap hygiene/ocr if missing, and bump SHAs
-  if [ "$actions_enabled" = "true" ]; then
+  # 6. For workflow-enabled repos (unless sync_workflows is false), sync
+  # .github/actionlint.yaml, refresh org-managed hygiene/ocr callers, and bump SHAs
+  if [ "$actions_enabled" = "true" ] && [ "$sync_workflows" = "true" ]; then
     mkdir -p "$clone_dir/.github/workflows"
     cp "$root/.github/actionlint.yaml" "$clone_dir/.github/actionlint.yaml"
 
-    # Bootstrap hygiene.yml only if no workflow already calls Heretek-AI/.github/.github/workflows/hygiene.yml
-    if ! grep -Rqs "Heretek-AI/\.github/\.github/workflows/hygiene\.yml" "$clone_dir/.github/workflows/" 2>/dev/null; then
-      cp "$root/templates/workflows/hygiene.yml" "$clone_dir/.github/workflows/hygiene.yml"
-    fi
-
-    # Bootstrap ocr.yml only if no workflow already calls Heretek-AI/.github/.github/workflows/ocr-review.yml
-    if ! grep -Rqs "Heretek-AI/\.github/\.github/workflows/ocr-review\.yml" "$clone_dir/.github/workflows/" 2>/dev/null; then
-      cp "$root/templates/workflows/ocr.yml" "$clone_dir/.github/workflows/ocr.yml"
-    fi
+    # Refresh hygiene.yml / ocr.yml when the caller is missing or already
+    # org-managed, so stale callers pick up template changes (for example
+    # ocr.yml's pull_request_target -> pull_request). A custom workflow that
+    # does not call the reusable workflow is left untouched.
+    for entry in "hygiene.yml:hygiene.yml" "ocr.yml:ocr-review.yml"; do
+      caller_file="${entry%%:*}"
+      reusable_file="${entry##*:}"
+      caller_path="$clone_dir/.github/workflows/$caller_file"
+      if [ ! -f "$caller_path" ]; then
+        cp "$root/templates/workflows/$caller_file" "$caller_path"
+        echo "$repo_name: bootstrapped .github/workflows/$caller_file from templates/workflows/$caller_file"
+      elif grep -qF "Heretek-AI/.github/.github/workflows/$reusable_file" "$caller_path"; then
+        cp "$root/templates/workflows/$caller_file" "$caller_path"
+        echo "$repo_name: refreshed .github/workflows/$caller_file from templates/workflows/$caller_file"
+      else
+        echo "::notice::$full_repo has a custom .github/workflows/$caller_file that does not call $reusable_file; leaving it unchanged."
+      fi
+    done
 
     # Rewrite Heretek-AI/.github/.github/workflows/<wf>.yml@<40-hex> to @$source_sha # main
     for wf in "$clone_dir"/.github/workflows/*.{yml,yaml}; do
@@ -232,6 +244,8 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled; do
     if [ "$pinned_count" -gt 0 ]; then
       echo "$repo_name: pinned $pinned_count action ref(s)"
     fi
+  elif [ "$actions_enabled" = "true" ]; then
+    echo "::notice::$full_repo sets sync_workflows=false (upstream-tracking fork); skipping workflow sync and pinning."
   fi
 
   # 7. Check if anything changed
@@ -276,7 +290,7 @@ Automated organization standardization sync from \`Heretek-AI/.github@${source_s
 - Updates \`lefthook.yml\` to the \`${profile}\` Lefthook v2 job profile
 - Seeds \`.editorconfig\` if absent
 - Syncs shared Agent Skills under \`.agents/skills/\` (with \`.opencode/skills\`, \`.claude/skills\`, and \`.github/skills\` discovery symlinks)
-- Ensures baseline \`hygiene.yml\` / \`ocr.yml\` callers and bumps reusable workflow pins (\`Heretek-AI/.github/.github/workflows/*\`) to \`${source_sha}\`
+- Ensures baseline \`hygiene.yml\` / \`ocr.yml\` callers and bumps reusable workflow pins (\`Heretek-AI/.github/.github/workflows/*\`) to \`${source_sha}\` (skipped when the repository sets \`sync_workflows: false\`)
 - Pins third-party action and reusable-workflow \`uses:\` refs to full-length commit SHAs (org \`sha_pinning_required\`)
 
 ## Evidence
@@ -302,4 +316,4 @@ EOF
     pr_url="$(gh pr create --repo "$full_repo" --head "$sync_branch" --base "$default_branch" --title "$pr_title" --body "$pr_body" --label "org-sync")"
     echo "$full_repo: created $pr_url"
   fi
-done < <(jq -r '.repositories[] | [.name, (.tier | tostring), .profile, (.actions_enabled | tostring)] | @tsv' "$manifest")
+done < <(jq -r '.repositories[] | [.name, (.tier | tostring), .profile, (.actions_enabled | tostring), ((if has("sync_workflows") then .sync_workflows else true end) | tostring)] | @tsv' "$manifest")

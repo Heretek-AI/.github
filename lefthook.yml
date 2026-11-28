@@ -42,6 +42,7 @@ pre-commit:
               and (.protected_ruleset | type == "boolean")
               and (.self_hosted_runner | type == "boolean")
               and ((.self_hosted_runner == false) or (.actions_enabled == true))
+              and (if has("sync_workflows") then (.sync_workflows | type == "boolean") else true end)
             )
           ' fleet-manifest.json >/dev/null
         fi

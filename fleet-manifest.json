@@ -114,6 +114,7 @@
       "tier": 1,
       "profile": "universal",
       "actions_enabled": true,
+      "sync_workflows": false,
       "protected_ruleset": true,
       "self_hosted_runner": false,
       "license_default": "mit",
