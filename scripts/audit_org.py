@@ -1075,6 +1075,12 @@ def audit_org(manifest: dict[str, Any]) -> dict[str, Any]:
 
     # 1. Organization general security baseline
     org_info = gh_api_checked(f"/orgs/{org}", f"organization `{org}`", findings)
+    if org_info is not None and "two_factor_requirement_enabled" not in org_info:
+        findings["unavailable"].append(
+            "organization security settings require an admin:org token; "
+            "P0 checks skipped"
+        )
+        org_info = None
     if org_info is not None:
         if org_info.get("two_factor_requirement_enabled") is not True:
             findings["p0_security"].append(
