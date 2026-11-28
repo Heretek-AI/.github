@@ -237,10 +237,12 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
     mkdir -p "$clone_dir/.github/workflows"
     cp "$root/.github/actionlint.yaml" "$clone_dir/.github/actionlint.yaml"
 
-    # Refresh hygiene.yml / ocr.yml when the caller is missing or already
-    # org-managed, so stale callers pick up template changes (for example
-    # ocr.yml's pull_request_target -> pull_request). A custom workflow that
-    # does not call the reusable workflow is left untouched.
+    # Refresh hygiene.yml / ocr.yml when the caller is missing or still uses
+    # an insecure pattern (pull_request_target or secrets: inherit). Safe
+    # org-managed callers are kept so repo-specific inputs such as a custom
+    # exclude list or audit_workflows stay intact; the pin bump below still
+    # moves them to the current reusable workflow. A custom workflow that does
+    # not call the reusable workflow is left untouched.
     for entry in "hygiene.yml:hygiene.yml" "ocr.yml:ocr-review.yml"; do
       caller_file="${entry%%:*}"
       reusable_file="${entry##*:}"
@@ -249,8 +251,12 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
         cp "$root/templates/workflows/$caller_file" "$caller_path"
         echo "$repo_name: bootstrapped .github/workflows/$caller_file from templates/workflows/$caller_file"
       elif grep -qF "Heretek-AI/.github/.github/workflows/$reusable_file" "$caller_path"; then
-        cp "$root/templates/workflows/$caller_file" "$caller_path"
-        echo "$repo_name: refreshed .github/workflows/$caller_file from templates/workflows/$caller_file"
+        if grep -qE 'pull_request_target:|secrets:[[:space:]]*inherit' "$caller_path"; then
+          cp "$root/templates/workflows/$caller_file" "$caller_path"
+          echo "$repo_name: refreshed .github/workflows/$caller_file from templates/workflows/$caller_file"
+        else
+          echo "$repo_name: kept .github/workflows/$caller_file (org-managed, no insecure trigger or inherited secrets)"
+        fi
       else
         echo "::notice::$full_repo has a custom .github/workflows/$caller_file that does not call $reusable_file; leaving it unchanged."
       fi
