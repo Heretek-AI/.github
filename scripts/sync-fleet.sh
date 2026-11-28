@@ -182,6 +182,13 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
     cp "$root/templates/configs/.editorconfig" "$clone_dir/.editorconfig"
   fi
 
+  # Native formatting gates compare checkout line endings against
+  # .editorconfig; seed .gitattributes so Windows checkouts stay LF too.
+  sync_gitattributes="$(jq -r --arg p "$profile" '.profiles[$p].sync_gitattributes // false' "$manifest")"
+  if [ "$sync_gitattributes" = "true" ] && [ ! -f "$clone_dir/.gitattributes" ]; then
+    cp "$root/templates/configs/.gitattributes" "$clone_dir/.gitattributes"
+  fi
+
   # 5. Sync canonical Agent Skills into .agents/skills/ and harness symlinks
   mkdir -p "$clone_dir/.agents/skills"
   for skill_dir in "$root"/skills/*/; do

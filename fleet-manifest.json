@@ -36,7 +36,8 @@
       "lefthook_template": "templates/lefthook/cpp-cmake.yml",
       "sync_skills": true,
       "sync_actionlint_config": true,
-      "sync_editorconfig": true
+      "sync_editorconfig": true,
+      "sync_gitattributes": true
     },
     "godot-gdscript": {
       "description": "Godot / GDScript repositories with gdlint and gdformat",
