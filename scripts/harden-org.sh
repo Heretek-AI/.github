@@ -36,6 +36,12 @@ resolve_repo_id() {
   gh api "/repos/$org/$1" --jq '.id' 2>/dev/null || true
 }
 
+# Organization secrets cannot be used by private repositories on the Free
+# plan, so the selected-secret list includes public managed repositories only.
+resolve_public_repo_id() {
+  gh api "/repos/$org/$1" --jq 'select(.private == false) | .id' 2>/dev/null || true
+}
+
 # 1. Organization general & security baseline (PATCH /orgs/$org). Split into a
 #    core policy call and a new-repository defaults call so a plan restriction
 #    on the latter cannot abort the whole run.
@@ -275,7 +281,7 @@ if [ -n "$dot_github_id" ]; then
   fleet_ids+=("$dot_github_id")
 fi
 while IFS= read -r rname; do
-  rid="$(resolve_repo_id "$rname")"
+  rid="$(resolve_public_repo_id "$rname")"
   if [ -n "$rid" ]; then
     fleet_ids+=("$rid")
   fi
