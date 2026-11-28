@@ -31,21 +31,41 @@ jobs:
           fi
 
       - name: Run organization drift audit
+        id: audit
         env:
           GH_TOKEN: ${{ secrets.ORG_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
-          python3 scripts/audit_org.py --format markdown > drift-report.md
+          set +e
+          python3 scripts/audit_org.py --format markdown --strict > drift-report.md
+          status=$?
+          set -e
+          echo "status=$status" >> "$GITHUB_OUTPUT"
           cat drift-report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -eq 0 ]; then
+            echo "::notice::Governance audit is clean."
+          else
+            echo "::warning::Governance audit found strict drift (exit $status)."
+          fi
 
       - name: Update tracking issue when drift audit completes
         if: steps.check-token.outputs.present == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUDIT_STATUS: ${{ steps.audit.outputs.status }}
         run: |
           set -euo pipefail
           title="chore(governance): weekly organization drift audit"
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [ "$AUDIT_STATUS" = "0" ]; then
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Governance audit is clean as of $(date -u +%Y-%m-%dT%H:%M:%SZ); closing this tracking issue. It will be recreated automatically if drift returns."
+              gh issue close "$existing" --repo "$GITHUB_REPOSITORY" --reason completed
+              echo "Closed clean tracking issue #$existing"
+            else
+              echo "Audit clean; no open tracking issue to close."
+            fi
+            exit 0
+          fi
           if [ -n "$existing" ]; then
             gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --body-file drift-report.md >/dev/null
             echo "Updated tracking issue #$existing"

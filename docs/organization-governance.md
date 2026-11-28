@@ -85,7 +85,7 @@ All active repositories are classified in `fleet-manifest.json` (`schema_version
 ## 4. Reusable `OpenCodeReview`, Opt-In Security/Quality Workflows & Third-Party Scanner Policy
 
 - **`OpenCodeReview` (`.github/workflows/ocr-review.yml`):** Non-blocking (`continue-on-error: true` with warning annotation) and automatically skips `chore/sync-org-standards` bot PRs unless manually invoked via `/open-code-review` or `@open-code-review`.
-- **Required security/hygiene gates:** `hygiene.yml` (machine-local paths + `zizmor`) and local Lefthook v2 (`no-local-paths`, `gitleaks`, stack linters, `actionlint`, `zizmor`, plus advisory `fallow` health checks on JS/TS profiles and guarded `tach` boundary checks on `python-uv` profiles when installed).
+- **Required security/hygiene gates:** `hygiene.yml` (machine-local paths + `zizmor`) and local Lefthook v2 (`no-local-paths`, `gitleaks`, stack linters, `actionlint`, `zizmor`, plus advisory `fallow` health checks on JS/TS profiles and guarded `tach` boundary checks on `python-uv` profiles when installed). The reusable workflow excludes `docs/reports`, `docs/evidence`, and `.omo` by default; callers can override the `exclude` input.
 - **Opt-in reusable security & quality workflows (advisory by default):**
   - `security-scan.yml` (`templates/workflows/security-scan.yml`): Deterministic Trivy filesystem scan (`vuln,misconfig,secret`) with SARIF upload to GitHub Security.
   - `sast-semgrep.yml` (`templates/workflows/sast-semgrep.yml`): Deterministic Semgrep CE multi-language SAST with SARIF upload (supports custom packs such as `0xdea/semgrep-rules` for C/C++ repos).
@@ -107,7 +107,7 @@ All active repositories are classified in `fleet-manifest.json` (`schema_version
 - **Custom properties:** `tier`, `stack_profile`, `security_critical`, and `managed_by` against `fleet-manifest.json`.
 - **`unavailable` fail-closed surfaces:** unreadable APIs are reported as unknown posture and fail `--strict`, never as healthy.
 
-Manifest drift, license/description gaps, and stalled sync PRs are reported as advisory categories.
+Manifest drift, license/description gaps, and stalled sync PRs are reported as advisory categories. The tracking issue updates on every run and closes automatically when `--strict` passes; a later drift run recreates it.
 
 ## 6. Optional Self-Hosted CI Runner (`stx-halo`)
 

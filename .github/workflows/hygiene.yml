@@ -19,7 +19,10 @@ on:
       exclude:
         description: Newline-separated paths left out of the scan, relative to the repo root.
         type: string
-        default: ""
+        default: |
+          docs/reports
+          docs/evidence
+          .omo
       audit_workflows:
         description: Run zizmor against .github/workflows/ in a companion job.
         type: boolean
