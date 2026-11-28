@@ -13,7 +13,8 @@ Enforced via `scripts/harden-org.sh` against `/orgs/Heretek-AI`, `/orgs/Heretek-
 | `allowed_actions` | `selected` | Only allowlisted actions run; the list is applied from `org-actions-allowlist.json` |
 | `sha_pinning_required` | `true` | Requires full-length commit SHA pins for all third-party GitHub Actions |
 | `fork-pr-contributor-approval` | `all_external_contributors` | Every external fork PR needs maintainer approval before workflows run |
-| `require_approval_for_fork_pr_workflows` | `true` (UI-only; API no-op on Free) | Private-repository fork PR workflows wait for approval, with no secrets/variables or write tokens sent |
+| `run_workflows_from_fork_pull_requests` | `false` | Private/internal repositories do not run fork PR workflows at all |
+| `require_approval_for_fork_pr_workflows` | not applicable while fork workflows are disabled | If fork workflows are ever enabled, require approval and keep secrets/write tokens off |
 | OIDC `sub` claim | `repo`, `context`, `job_workflow_ref` | Cloud trust policies can pin the repository and calling workflow |
 | `default_repository_permission` | `read` | Organization members default to read access unless granted team/repo roles |
 | `members_can_create_repositories` | `false` | Restricts new repository creation to organization owners |
@@ -123,7 +124,7 @@ These controls have no supported API in the current plan and must be reviewed in
 - **PAT policy:** Require fine-grained PAT approval, cap maximum lifetime at 90 days, restrict classic PATs, and migrate `ProxmoxVE`'s `PAT_STANDALONE` / `PAT_WORKFLOW` to approved fine-grained tokens.
 - **Verified domain:** Verify the organization domain so profile badges and email restrictions can be enforced.
 - **Actions policy review:** Re-check `allowed_actions=selected` and the allowlist whenever a workflow adds a new publisher.
-- **Private-fork workflow approval:** The API PUT returns 204 but does not change the setting on Free; enable *Require approval for fork pull request workflows* in **Org Settings -> Actions -> General**.
+- **Private-fork workflows:** They are disabled for private/internal repositories (`run_workflows_from_fork_pull_requests=false`), which is stronger than approval. If you ever enable them, also enable *Require approval for fork pull request workflows* and keep write tokens and secrets off.
 - **Runner group visibility:** The Default runner group PATCH is plan-limited; the org self-hosted runner policy is `selected`. Set group-level repository access in **Org Settings -> Actions -> Runner groups** if required.
 - **Secret Protection:** Non-provider patterns and validity checks require GitHub Secret Protection; upgrade if those signals are required.
 - **Copilot and Codespaces least privilege:** Limit seat assignment and repository access to active maintainers.

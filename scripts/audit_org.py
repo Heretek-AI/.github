@@ -1271,11 +1271,14 @@ def audit_org(manifest: dict[str, Any]) -> dict[str, Any]:
         findings,
     )
     if fork_private is not None:
-        if fork_private.get("require_approval_for_fork_pr_workflows") is not True:
+        if (
+            fork_private.get("run_workflows_from_fork_pull_requests") is True
+            and fork_private.get("require_approval_for_fork_pr_workflows") is not True
+        ):
             findings["hygiene_gaps"].append(
-                "`require_approval_for_fork_pr_workflows` is not `true`; the API "
-                "did not apply the setting on this plan — set it in Org Settings -> "
-                "Actions -> General"
+                "Private-repository fork workflows are enabled without required "
+                "approval; set `require_approval_for_fork_pr_workflows` in Org "
+                "Settings -> Actions -> General"
             )
         if fork_private.get("send_secrets_and_variables") is not False:
             findings["p0_security"].append(
