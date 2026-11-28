@@ -22,11 +22,20 @@ Enforces `Heretek-AI` repository hygiene and GitHub Actions supply-chain hardeni
 
 ## Steps
 
-1. **Scan tracked files for machine-local paths.** Run the exact regex enforced by `Heretek-AI/.github/.github/workflows/hygiene.yml`:
+1. **Scan tracked files for machine-local paths.** Run the exact regex enforced by `Heretek-AI/.github/.github/workflows/hygiene.yml`
+   from the repository root (so the result does not depend on the current subdirectory),
+   and distinguish "no matches" (exit 1) from real grep errors (exit >= 2):
 
    ```bash
-   PATTERN='file:///(home|Users|root)/|/(home|Users)/[^/[:space:]"'"'"'`<>]+/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor)(/|[^A-Za-z0-9_-]|$)'
-   ! git grep -nIE "$PATTERN" -- .
+   PATTERN='file:///(home|Users|root)/|/(home|Users|root)/[^/[:space:]"'"'"'`<>]+/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor|\.opencode)(/|[^A-Za-z0-9_-]|$)|~/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor|\.opencode)(/|[^A-Za-z0-9_-]|$)|/root/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor|\.opencode)(/|[^A-Za-z0-9_-]|$)|\$H[O]ME|\$\{[H]OME\}|\$\{[U]SERPROFILE\}|%USERPROFIL[E]%|[A-Za-z]:[\\/]Users[\\/]'
+   git grep -nIE "$PATTERN" -- ':/'
+   scan_status=$?
+   if [ "$scan_status" -eq 0 ]; then
+     echo "ERROR: Machine-local paths found in tracked files." >&2
+     exit 1
+   elif [ "$scan_status" -ne 1 ]; then
+     exit "$scan_status"
+   fi
    ```
 
 2. **Enforce GitHub Actions security invariants.** Every workflow under `.github/workflows/` must satisfy:

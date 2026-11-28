@@ -26,7 +26,7 @@ Conducts a disciplined, evidence-backed security review modeled on a threat-mode
    - Identify high-value assets (credentials, tokens, filesystem writes, subprocess execution, database queries, CI runner privileges).
 
 2. **Run fast deterministic checks first (if available locally).**
-   - Secrets & hygiene: `gitleaks protect --staged --redact --no-banner` (or `gitleaks detect --no-git`).
+   - Secrets & hygiene: `gitleaks protect --staged --redact --no-banner` for uncommitted changes **plus** `gitleaks detect --log-opts="origin/main..HEAD --" --redact --no-banner` (or `gitleaks detect --source . --no-git`) for already-committed PR changes, because `protect --staged` alone misses the committed range.
    - Dependencies & IaC: `trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL .`
    - GitHub Actions: `actionlint` and `uvx zizmor@1.30.1 --format=plain .`
 
@@ -38,7 +38,8 @@ Conducts a disciplined, evidence-backed security review modeled on a threat-mode
    - **Supply chain & deserialization:** unpinned third-party actions or downloads, unsafe YAML/pickle/JSON deserialization, prototype pollution.
 
 4. **Verify before reporting.**
-   - Confirm the code path is actually reachable from an untrusted source (no dead code or test-only fixtures).
+   - Confirm the code path is actually reachable from an untrusted source (no dead code or test-only fixtures) for injection and AuthN/AuthZ findings.
+   - Secrets and credential exposure (hardcoded keys, tokens in logs or error traces, `persist-credentials: true` on untrusted checkouts) are always in scope even without a traced application code path; do not suppress a credential leak as "unreachable".
    - Document the exact file, symbol, line range, precondition, impact, and severity (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`).
    - Never run destructive exploits or execute untrusted payloads outside an isolated sandbox.
 

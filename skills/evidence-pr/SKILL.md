@@ -34,11 +34,12 @@ Every pull request in a `Heretek-AI` repository must prove its claims with execu
    git diff --cached --stat
    ```
 
-   Scan the staged blobs using the repository's no-local-paths pattern (not just the working files):
+   Scan the staged blobs using the repository's no-local-paths pattern (not just the working files).
+   Scan from the repository root so the check works from any subdirectory:
 
    ```bash
-   PATTERN='file:///(home|Users|root)/|/(home|Users)/[^/[:space:]"'"'"'`<>]+/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor)(/|[^A-Za-z0-9_-]|$)'
-   if git grep --cached -nIE "$PATTERN" -- .; then
+   PATTERN='file:///(home|Users|root)/|/(home|Users|root)/[^/[:space:]"'"'"'`<>]+/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor|\.opencode)(/|[^A-Za-z0-9_-]|$)|~/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor|\.opencode)(/|[^A-Za-z0-9_-]|$)|/root/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor|\.opencode)(/|[^A-Za-z0-9_-]|$)|\$H[O]ME|\$\{[H]OME\}|\$\{[U]SERPROFILE\}|%USERPROFIL[E]%|[A-Za-z]:[\\/]Users[\\/]'
+   if git grep --cached -nIE "$PATTERN" -- ':/'; then
      echo "ERROR: Machine-local paths found in staged content." >&2
      exit 1
    else

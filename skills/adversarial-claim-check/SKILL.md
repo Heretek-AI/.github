@@ -25,7 +25,13 @@ Proves that a repository's claims, dependency pins, and security invariants hold
 
    ```bash
    AUDIT_TMP="$(mktemp -d -t heretek-check-XXXXXX)"
-   trap 'git worktree remove --force "$AUDIT_TMP/wt" || :; rm -rf "$AUDIT_TMP"' EXIT
+   cleanup() {
+     rc=$?
+     git worktree remove --force "$AUDIT_TMP/wt" || echo "WARN: git worktree remove failed for $AUDIT_TMP/wt" >&2
+     rm -rf "$AUDIT_TMP"
+     exit "$rc"
+   }
+   trap cleanup EXIT
    git worktree add --detach "$AUDIT_TMP/wt" HEAD
    ```
 
@@ -36,9 +42,10 @@ Proves that a repository's claims, dependency pins, and security invariants hold
    - **GitHub Actions (reusable workflows)**: Separately confirm each remote workflow `uses: owner/repo/.github/workflows/file.yml@ref` is pinned to a full 40-character commit SHA. Exclude local workflow paths (`./.github/workflows/...`).
 
 3. **Sabotage critical invariants.** For each security or correctness invariant changed in the PR:
+   - Run the test suite in `"$AUDIT_TMP/wt"` on the clean checkout first and confirm it exits zero (clean baseline; a red baseline invalidates the sabotage check).
    - Introduce a 1-line break in `"$AUDIT_TMP/wt"`.
    - Run the test suite in `"$AUDIT_TMP/wt"` and confirm it exits non-zero.
-   - Restore the file with `git -C "$AUDIT_TMP/wt" checkout -- .`.
+   - Restore the file with `git -C "$AUDIT_TMP/wt" checkout -- .` and re-run the suite to confirm it returns to green.
 
 4. **Confirm clean working tree.** Verify `git status --porcelain` on the main checkout is empty after cleanup.
 
