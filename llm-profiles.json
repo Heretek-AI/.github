@@ -1,7 +1,16 @@
 {
   "schema_version": 1,
-  "default_profile": "openrouter-ernie-free",
+  "default_profile": "heretek-free-combo",
   "profiles": {
+    "heretek-free-combo": {
+      "provider": "openai-compatible",
+      "base_url": "https://llm.heretek.one/v1",
+      "model": "Free-Combo",
+      "opencode_model": "openai/Free-Combo",
+      "protocol": "openai",
+      "key_secret": "LLM_API_KEY",
+      "notes": "Heretek One Free-Combo gateway (OmniRoute least-used, verified healthy)"
+    },
     "openrouter-ernie-free": {
       "provider": "openrouter",
       "base_url": "https://openrouter.ai/api/v1",
