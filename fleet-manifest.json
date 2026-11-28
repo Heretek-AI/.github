@@ -95,6 +95,7 @@
       "secret_exceptions": [
         "APP_PRIVATE_KEY",
         "APP_ID",
+        "APP_CLIENT_ID",
         "STX_HALO_ENABLED"
       ]
     },
