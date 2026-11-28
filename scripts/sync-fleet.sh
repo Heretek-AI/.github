@@ -40,6 +40,25 @@ org="$(jq -r '.organization' "$manifest")"
 sync_branch="$(jq -r '.sync_branch' "$manifest")"
 source_sha="$(git -C "$root" rev-parse HEAD)"
 short_sha="$(git -C "$root" rev-parse --short HEAD)"
+
+# Commit as the token owner. Rulesets may enable
+# require_extra_approval_for_unattributed_changes; a synthetic bot identity
+# makes org-sync PRs require an approval nobody can self-supply. Attributing
+# the commits to the account that opens the PR keeps them mergeable.
+sync_name="heretek-fleet-sync[bot]"
+sync_email="heretek-fleet-sync[bot]@users.noreply.github.com"
+if user_json="$(gh api user --jq '{login: .login, id: .id}' 2>/dev/null)"; then
+  sync_login="$(jq -r '.login // empty' <<<"$user_json")"
+  sync_id="$(jq -r '.id // empty' <<<"$user_json")"
+  if [ -n "$sync_login" ] && [ -n "$sync_id" ]; then
+    sync_name="$sync_login"
+    sync_email="${sync_id}+${sync_login}@users.noreply.github.com"
+  fi
+fi
+if [ "$sync_name" = "heretek-fleet-sync[bot]" ]; then
+  echo "::warning::Could not resolve the token owner; org-sync commits stay unattributed and may require extra approval." >&2
+fi
+
 work_tmp="$(mktemp -d -t heretek-fleet-sync-XXXXXX)"
 trap 'rm -rf "$work_tmp"' EXIT
 
@@ -262,8 +281,8 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
   fi
 
   # 8. Commit with DCO sign-off (web_commit_signoff_required: true) and open/update PR
-  git -C "$clone_dir" config user.name "heretek-fleet-sync[bot]"
-  git -C "$clone_dir" config user.email "heretek-fleet-sync[bot]@users.noreply.github.com"
+  git -C "$clone_dir" config user.name "$sync_name"
+  git -C "$clone_dir" config user.email "$sync_email"
   git -C "$clone_dir" add -A
   # .agents/ is often ignored; force-add the synced skills and harness links so
   # the PR actually carries them.
