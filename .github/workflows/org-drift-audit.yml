@@ -9,6 +9,10 @@ permissions:
   contents: read
   issues: write
 
+concurrency:
+  group: org-drift-audit
+  cancel-in-progress: false
+
 jobs:
   audit:
     name: Audit org security and fleet drift
@@ -40,6 +44,10 @@ jobs:
           status=$?
           set -e
           echo "status=$status" >> "$GITHUB_OUTPUT"
+          if [ ! -s drift-report.md ]; then
+            echo "::error::Governance audit failed before producing a report (exit $status)."
+            exit 1
+          fi
           cat drift-report.md >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" -eq 0 ]; then
             echo "::notice::Governance audit is clean."
