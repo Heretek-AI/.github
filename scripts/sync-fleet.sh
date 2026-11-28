@@ -339,7 +339,7 @@ Automated organization standardization sync from \`Heretek-AI/.github@${source_s
 
 - Updates \`lefthook.yml\` to the \`${profile}\` Lefthook v2 job profile
 - Seeds \`.editorconfig\` if absent
-- Seeds \`.coderabbit.yaml\` with \`inheritance: true\` and the \`org-sync\` title keyword so org-sync PRs are excluded from CodeRabbit auto-review (custom files without the managed marker are left alone)
+- Seeds \`.coderabbit.yaml\` with \`inheritance: true\` and the \`chore(org-sync)\` title keyword so org-sync PRs are excluded from CodeRabbit auto-review (custom files without the managed marker are left alone)
 - Syncs shared Agent Skills under \`.agents/skills/\` (with \`.opencode/skills\`, \`.claude/skills\`, and \`.github/skills\` discovery symlinks)
 - Ensures baseline \`hygiene.yml\` / \`ocr.yml\` callers and bumps reusable workflow pins (\`Heretek-AI/.github/.github/workflows/*\`) to \`${source_sha}\` (skipped when the repository sets \`sync_workflows: false\`)
 - Pins third-party action and reusable-workflow \`uses:\` refs to full-length commit SHAs (org \`sha_pinning_required\`)
