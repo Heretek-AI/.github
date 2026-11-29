@@ -37,7 +37,7 @@ policy.
 | --- | --- | --- |
 | `collect` | untrusted input | Reads this repository's issues, pull requests and workflow runs through a read-only token and writes `.triage/inputs/evidence.json`. It never invokes a model. |
 | `review` | the agent | Reads the evidence artifact, treats it as data, and writes verdict JSON to `.triage/outputs/`. It holds no write-capable token, has no shell, and cannot call arbitrary network endpoints. |
-| `apply` | deterministic code | For a non-empty review, downloads the verdicts and `evidence.json`, requires at least one verdict file (a missing verdict fails the run), and validates each verdict with `cli.js validate`. For each verdict, it then subject-binds that verdict against the evidence before calling `cli.js apply --kind <issue\|pr\|ci> --subject <N>` to write the verdict's labels, marker comment and tracker. Validated verdicts are applied first; the deterministic policy pass runs last (`prlabels` for pull requests, `sweep` for sweeps), so sweep demotion is final. For an empty sweep (`item_count == '0'`), `review` and the Download verdicts / Validate verdicts / Apply verdicts steps are skipped, but `apply` still runs the final deterministic `cli.js sweep` demotion pass. |
+| `apply` | deterministic code | For a non-empty review, downloads the verdicts and `evidence.json`, requires at least one verdict file (a missing verdict fails the run), and validates each verdict with `cli.js validate` in `Validate verdicts`. `Apply verdicts` then runs `bind_subject` for each verdict against the evidence before calling `cli.js apply --kind <issue\|pr\|ci> --subject <N>` to write the verdict's labels, marker comment and tracker. Validated verdicts are applied first; `Deterministic pass` runs last (`prlabels` for pull requests, `sweep` for sweeps), so sweep demotion is final. For an empty sweep (`item_count == '0'`), `review` and the Download verdicts / Validate verdicts / Apply verdicts steps are skipped, but `apply` still runs the final deterministic `cli.js sweep` demotion pass. |
 
 The trust boundary is enforced, not just documented:
 
@@ -232,7 +232,9 @@ normal `--kind issue` path, which means a non-empty sweep can add labels and the
 rolling marker comment to the issues it reviewed. The deterministic policy pass
 runs last, so sweep demotion is final. When `collect` returns zero items, `review`
 and the Download verdicts / Validate verdicts / Apply verdicts steps are skipped,
-but `apply` still runs the final deterministic `cli.js sweep` demotion pass.
+but `apply` still runs the final deterministic `cli.js sweep` demotion pass. A
+bundle marked `limitExceeded` is not an empty sweep: the count step fails before
+publishing `item_count` or uploading partial evidence, so the run fails closed.
 
 The deterministic part is a **separate final** pass: `cli.js sweep` runs in
 `apply` after verdict application and demotes eligible `needs repro` issues. It
