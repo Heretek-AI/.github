@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 
 const {
   DEMOTE_AFTER_DAYS,
+  listBound,
+  mergeCandidates,
   selectSweepItems,
   findNeedsReproLabeledAt,
   ageInDays,
@@ -100,6 +102,90 @@ test('a demotion pass is not starved by a larger needs-triage backlog', async ()
   assert.ok(result.demoted > 0, 'older needs-triage issues must not starve demotion');
   assert.equal(client.labelNames(500).includes('needs triage'), true);
   assert.equal(client.labelNames(500).includes('needs repro'), false);
+});
+
+test('candidate merging dedupes overlapping windows and keeps the fetch bound', () => {
+  const repro = issue(1, '2026-01-01T00:00:00Z', ['needs repro']);
+  const triage = issue(2, '2026-01-02T00:00:00Z', ['needs triage']);
+
+  assert.deepEqual(
+    mergeCandidates([[repro], [repro, triage]]).map((item) => item.number),
+    [1, 2],
+  );
+  assert.deepEqual(mergeCandidates([undefined, null]).length, 0);
+  assert.equal(listBound(10), 30);
+  assert.equal(listBound(25), 75);
+  assert.equal(listBound(100), 100, 'hard cap');
+  assert.equal(listBound(undefined), 75, 'invalid limits fall back to the default budget');
+  assert.equal(listBound(Number.NaN), 75);
+});
+
+test('needs-repro discovery is independent of the general age window', async () => {
+  const issues = [];
+  const timeline = {};
+  const triageCount = 100;
+  const reproCount = 10;
+
+  // Older than every needs-repro issue and far beyond any single fetch window.
+  for (let index = 0; index < triageCount; index += 1) {
+    issues.push(issue(
+      1000 + index,
+      new Date(Date.UTC(2024, 0, 1 + index)).toISOString(),
+      ['needs triage'],
+    ));
+  }
+  for (let index = 0; index < reproCount; index += 1) {
+    const number = 2000 + index;
+    issues.push(issue(
+      number,
+      new Date(Date.UTC(2025, 5, 1 + index)).toISOString(),
+      ['needs repro'],
+    ));
+    timeline[number] = [{
+      event: 'labeled',
+      label: { name: 'needs repro' },
+      created_at: '2026-10-01T00:00:00Z',
+    }];
+  }
+
+  const client = createFakeClient({ issues, timeline });
+  const result = await runSweep({ client, maxItems: 25, now: NOW });
+
+  // The demotion budget is guaranteed even though every needs-triage issue is
+  // older: the selection budget is 25 (10 repro + 15 triage).
+  assert.equal(result.demoted, reproCount, 'all stale needs-repro issues are demoted');
+  assert.equal(result.inspected, 25);
+  assert.equal(result.actions.filter((action) => action.action === 'demoted').length, reproCount);
+
+  // The label-scoped window surfaces needs-repro candidates by itself.
+  const queries = client.calls
+    .filter((call) => call.method === 'listIssues')
+    .map((call) => call.args[0] || {});
+  assert.equal(queries.length, 2, 'one bounded needs-repro query plus one general query');
+
+  const reproQuery = queries.find((query) => query.labels === 'needs repro');
+  assert.ok(reproQuery, 'needs-repro candidates are fetched directly by label');
+  assert.equal(reproQuery.state, 'open');
+  assert.equal(reproQuery.sort, 'created');
+  assert.equal(reproQuery.direction, 'asc');
+  assert.ok(Number.isInteger(reproQuery.max), 'the needs-repro query is bounded');
+  assert.ok(reproQuery.max >= 25 && reproQuery.max <= 100, `needs-repro max=${reproQuery.max} stays bounded`);
+
+  const generalQuery = queries.find((query) => query.labels === undefined);
+  assert.ok(generalQuery, 'the general age window is still fetched');
+  assert.equal(generalQuery.state, 'open');
+  assert.equal(generalQuery.sort, 'created');
+  assert.equal(generalQuery.direction, 'asc');
+  assert.ok(Number.isInteger(generalQuery.max), 'the general query is bounded');
+  assert.ok(generalQuery.max >= 25 && generalQuery.max <= 100, `general max=${generalQuery.max} stays bounded`);
+  assert.equal(generalQuery.max, 75, 'general fetch does not scale with the 100-issue backlog');
+
+  // Bounded total work: two capped windows, never the whole backlog.
+  assert.ok(reproQuery.max + generalQuery.max <= 200);
+  assert.ok(result.inspected <= 25);
+  assert.equal(client.forbiddenCalls().length, 0);
+  assert.equal(client.labelNames(2000).includes('needs triage'), true);
+  assert.equal(client.labelNames(2000).includes('needs repro'), false);
 });
 
 test('sweep demotes needs repro older than 14 days to needs triage', async () => {

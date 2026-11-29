@@ -58,6 +58,15 @@ function cloneIssue(issue) {
   };
 }
 
+function normalizeLabelFilter(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const parts = Array.isArray(raw) ? raw : String(raw).split(',');
+  const names = parts
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter((part) => part !== '');
+  return names.length === 0 ? null : names;
+}
+
 function createFakeClient(options) {
   const opts = options || {};
   const repository = opts.repository || 'own/repo';
@@ -191,8 +200,12 @@ function createFakeClient(options) {
     async listIssues(listOptions) {
       record('listIssues', [listOptions]);
       const options = listOptions || {};
+      // `labels` mirrors the REST filter: a comma-separated string (or an
+      // array) whose names must all be present.
+      const wanted = normalizeLabelFilter(options.labels);
       const list = [...issues.values()]
         .filter((issue) => !options.state || issue.state === options.state)
+        .filter((issue) => wanted === null || wanted.every((name) => issue.labels.some((label) => label.name === name)))
         .map(cloneIssue);
       const sortKey = options.sort === 'updated' ? 'updated_at' : 'created_at';
       const direction = options.direction === 'desc' ? -1 : 1;
