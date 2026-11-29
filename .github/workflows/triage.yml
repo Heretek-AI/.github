@@ -102,6 +102,11 @@ jobs:
       issues: read # issue evidence
       pull-requests: read # pull request evidence
       actions: read # workflow run evidence
+    outputs:
+      # Size of the collected window, as a plain integer. Only a sweep can
+      # legitimately collect nothing (see the review job's `if:`), so review and
+      # apply need to distinguish "nothing to review" from "the agent failed".
+      item_count: ${{ steps.count.outputs.item_count }}
     # Skip automated org-sync branches and pull requests. `github.event.pull_request`
     # and `github.event.workflow_run` are null for other events, which compares
     # unequal and therefore runs normally.
@@ -149,6 +154,29 @@ jobs:
           fi
           node .teamwork/scripts/triage/cli.js "${args[@]}"
 
+      - name: Count collected evidence
+        id: count
+        # A sweep window can be empty on a quiet repository, on a new deployment
+        # and whenever the oldest open items are all pull requests. Publishing
+        # the size keeps that "nothing to review" case distinguishable from a
+        # missing verdict, which stays a failure in every other mode.
+        run: |
+          set -euo pipefail
+          count="$(node - <<'NODE'
+          const fs = require('node:fs');
+          const evidence = JSON.parse(fs.readFileSync('.triage/inputs/evidence.json', 'utf8'));
+          const items = Array.isArray(evidence && evidence.items) ? evidence.items : [];
+          process.stdout.write(String(items.length));
+          NODE
+          )"
+          case "$count" in
+            ''|*[!0-9]*)
+              echo "::error::could not read an integer item count from the collected evidence"
+              exit 1
+              ;;
+          esac
+          echo "item_count=$count" >> "$GITHUB_OUTPUT"
+
       - name: Upload collected evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -166,9 +194,16 @@ jobs:
     # No write scope: the agent can describe changes but cannot make them.
     permissions:
       contents: read
+    # Sweep is the one mode whose review can be a legitimate no-op. The prompt
+    # asks for one verdict per `items` entry, so an empty sweep window yields
+    # zero files and the "Verify a verdict was produced" guard below would fail
+    # the job for doing exactly what it was told. Skip review only in that exact
+    # case: every other mode names one subject up front, so there a missing
+    # verdict stays a real failure.
     if: >-
       github.event.pull_request.head.ref != 'chore/sync-org-standards'
       && github.event.workflow_run.head_branch != 'chore/sync-org-standards'
+      && !(inputs.mode == 'sweep' && needs.collect.outputs.item_count == '0')
     steps:
       # A pull request event must never check out pull-request code. Only the
       # base commit of the pull request is fetched, and credentials are dropped.
@@ -302,9 +337,26 @@ jobs:
       contents: read
       issues: write # labels, marker comment, tracker issues
       pull-requests: write # labels and marker comment
+    # Sweep is special: its demotion pass is deterministic (`cli.js sweep`), it
+    # never calls the model and it needs no verdict. It must still run on a day
+    # when the collect window was empty, otherwise stale `needs repro` issues are
+    # never demoted and the only symptom is a permanently red daily run. So when
+    # review was skipped for an empty sweep, apply runs and skips only its
+    # verdict steps. A skipped collect or a failed review still skips apply, and
+    # a non-sweep mode with zero verdicts still fails in "Validate verdicts".
     if: >-
-      github.event.pull_request.head.ref != 'chore/sync-org-standards'
+      !cancelled()
+      && github.event.pull_request.head.ref != 'chore/sync-org-standards'
       && github.event.workflow_run.head_branch != 'chore/sync-org-standards'
+      && needs.collect.result == 'success'
+      && (
+        needs.review.result == 'success'
+        || (
+          needs.review.result == 'skipped'
+          && inputs.mode == 'sweep'
+          && needs.collect.outputs.item_count == '0'
+        )
+      )
     steps:
       - name: Check out triage tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -321,12 +373,21 @@ jobs:
           path: .triage/inputs
 
       - name: Download verdicts
+        # Skipped only for an empty sweep window: the review job was skipped, so
+        # no verdict artifact exists. "Validate verdicts" and "Apply verdicts"
+        # are skipped with it and the deterministic pass below still runs.
+        if: >-
+          !(inputs.mode == 'sweep' && needs.collect.outputs.item_count == '0')
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: triage-verdicts
           path: .triage/verdicts
 
       - name: Validate verdicts
+        # Same empty-window exception. "No verdict files" stays a hard error for
+        # every non-sweep mode and for a sweep that did collect items.
+        if: >-
+          !(inputs.mode == 'sweep' && needs.collect.outputs.item_count == '0')
         run: |
           set -euo pipefail
           mkdir -p .triage/validated
@@ -372,6 +433,11 @@ jobs:
           fi
 
       - name: Apply verdicts
+        # Empty sweep window: nothing was validated, so there is nothing to
+        # apply. Without this guard `apply` would see an empty validated set and
+        # exit 0 by accident; the guard makes the intent explicit.
+        if: >-
+          !(inputs.mode == 'sweep' && needs.collect.outputs.item_count == '0')
         env:
           MODE: ${{ inputs.mode }}
           RUN_ID: ${{ inputs.run_id }}
