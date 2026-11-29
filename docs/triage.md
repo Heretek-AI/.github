@@ -141,10 +141,12 @@ Notes:
 - `/triage` is accepted only from a commenter whose
   `author_association` is `MEMBER`, `OWNER` or `COLLABORATOR`, and never from a
   bot account.
-- Every job skips automated organization sync: a `chore/sync-org-standards`
-  head branch or `head_ref` runs nothing. For `issue_comment` there is no PR
-  head ref in the payload, so the slash-command job skips a pull request whose
-  title starts with `chore(org-sync)` instead.
+- Every job skips automated organization sync: runs with a direct
+  `chore/sync-org-standards` head branch or `head_ref` are skipped. An
+  `issue_comment` payload has no PR head ref, so the caller's `chore(org-sync)`
+  title prefix is only an early filter. The reusable workflow authoritatively
+  resolves the PR `head.ref` through the GitHub API and skips
+  `chore/sync-org-standards`; failed or malformed lookups fail closed.
 
 ## Label vocabulary
 
@@ -413,10 +415,11 @@ runtime requirement is Node 20+), uses `node:test` only, and touches no network.
   same-repository pull requests. A fork pull request becomes triageable only
   when a maintainer reruns it from a trusted context, such as a branch in the
   base repository.
-- **`issue_comment` cannot see the PR head ref.** The `chore/sync-org-standards`
-  guard on the slash-command job therefore keys on the `chore(org-sync)` title
-  prefix, which is the organization's automation convention. A human PR that
-  starts with that exact prefix would be skipped; anything else is triaged.
+- **`issue_comment` has no PR head ref in its payload.** The caller's
+  `chore(org-sync)` title prefix is an early filter only; other titles trigger
+  the reusable workflow's API-derived `head.ref` guard. The guard skips a
+  `chore/sync-org-standards` PR head branch, while a failed or malformed lookup
+  is fatal rather than permissive.
 - **The rolling triage comment lookup is windowed.** With a declared integer
   comment count, `apply` starts at the last page and scans backwards over at most
   six pages, covering between 501 and 600 of the most recent comments depending
