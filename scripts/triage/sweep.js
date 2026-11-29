@@ -121,18 +121,25 @@ function findNeedsReproLabeledAt(events) {
   return null;
 }
 
-// Prefer the moment the label was applied. If the timeline is unavailable (or
-// genuinely complete but carries no label event), fall back to updated_at
-// (label changes touch it) and finally created_at. When the bounded timeline
-// budget was exhausted without finding the label event, the age is unknown:
-// returning null here would be indistinguishable from "no evidence", but
-// substituting updated_at would silently turn "14 days with the label" into
-// "14 days of inactivity". The caller skips demotion and reports the cap.
+// Prefer the moment the label was applied. The fallback to updated_at
+// (label changes touch it) and then created_at is reserved for a timeline that
+// is genuinely unavailable (the endpoint errored or does not exist). A timeline
+// that is fully available and still has no `needs repro` labeled event is
+// evidence of absence: the issue carries the label but the event log never
+// shows it being applied, so returning updated_at would silently convert
+// "14 days with the label" into "14 days of inactivity". When the bounded
+// timeline budget was exhausted without finding the label event the age is
+// unknown for the same reason. Both unknown paths make the caller skip
+// demotion and report the distinct basis.
 function resolveReproAnchor(events, issue, timeline) {
   const labeledAt = findNeedsReproLabeledAt(events);
   if (labeledAt !== null) return { since: labeledAt, basis: 'label-event' };
   if (timeline && timeline.capped === true) {
     return { since: null, basis: 'unknown-capped', capped: true };
+  }
+  // The timeline was read to the end and simply never had a needs-repro event.
+  if (timeline && timeline.available === true) {
+    return { since: null, basis: 'unknown-no-event' };
   }
   for (const [basis, value] of [
     ['updated-at', issue && (issue.updated_at || issue.updatedAt)],
@@ -231,6 +238,18 @@ async function runSweep(input) {
         action: 'skipped',
         reason: 'timeline-capped',
         ageBasis: 'unknown-capped',
+      });
+      continue;
+    }
+    if (anchor !== null && anchor.since === null) {
+      // A complete timeline without a needs-repro labeled event: the label age
+      // is unknown, so demoting on updated_at would guess. Report it apart from
+      // the capped case so the reason is visible.
+      actions.push({
+        number: issue.number,
+        action: 'skipped',
+        reason: 'timeline-complete-no-event',
+        ageBasis: 'unknown-no-event',
       });
       continue;
     }

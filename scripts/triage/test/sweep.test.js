@@ -250,6 +250,44 @@ test('sweep falls back to updated_at when the timeline is unavailable', async ()
   assert.equal(result.actions[0].ageBasis, 'updated-at');
 });
 
+test('sweep falls back to updated_at when the timeline request fails', async () => {
+  const client = createFakeClient({
+    issues: [issue(1, '2026-10-01T00:00:00Z', ['needs repro'])],
+  });
+  client.getIssueTimeline = async () => {
+    throw new Error('timeline unavailable');
+  };
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW });
+  assert.equal(result.demoted, 1);
+  assert.equal(result.actions[0].ageBasis, 'updated-at');
+});
+
+test('a complete timeline without a needs-repro event is unknown, not updated_at', async () => {
+  // updated_at is 30 days old, which the old fallback would have demoted. The
+  // timeline is complete (two events, not capped) and simply never shows the
+  // label being applied, so the label age is unknown: no demotion.
+  const client = createFakeClient({
+    issues: [issue(1, '2026-09-01T00:00:00Z', ['needs repro'], { updated_at: '2026-10-29T00:00:00Z' })],
+    timeline: {
+      1: [
+        { event: 'commented', created_at: '2026-09-02T00:00:00Z' },
+        { event: 'labeled', label: { name: 'bug' }, created_at: '2026-09-03T00:00:00Z' },
+      ],
+    },
+  });
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW });
+
+  const action = result.actions.find((entry) => entry.number === 1);
+  assert.equal(result.demoted, 0, 'a complete timeline without a repro event must not guess an age');
+  assert.equal(action.action, 'skipped');
+  assert.equal(action.reason, 'timeline-complete-no-event');
+  assert.equal(action.ageBasis, 'unknown-no-event');
+  assert.equal(client.labelNames(1).includes('needs repro'), true);
+  assert.equal(client.writeCalls().length, 0);
+});
+
 test('sweep skips needs repro when no age evidence exists', async () => {
   const client = {
     repository: 'own/repo',

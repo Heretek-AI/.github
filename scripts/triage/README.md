@@ -93,12 +93,14 @@ never discovered from the API.
 ## Markers and idempotency
 
 - `<!-- teamwork:triage -->` - one rolling triage comment per subject. The
-  comment thread is scanned page by page within a fixed budget of 6 pages
-  (600 comments), and the scan stops as soon as the bot's own marker appears.
-  That keeps the guarantee that a marker past position 500 is still found while
-  a flooded thread cannot inflate the per-apply request count. A marker older
-  than the 600-comment budget is not found; the budget is deliberate and
-  documented rather than a silent "scan the whole thread" claim.
+  issue's `comments` count selects the last page of the oldest-first comments
+  endpoint and the scan walks backwards at most 6 pages (600 comments), stopping
+  as soon as the bot's own marker appears. A marker within the newest 600
+  comments is therefore found at any position — including past the old
+  600-comment prefix, where an oldest-first scan used to post a duplicate. Both
+  the found and not-found cases stay within a fixed, small number of GETs, and a
+  marker buried more than 600 comments deep is not found (documented residual,
+  bounded by design).
 - `<!-- teamwork:ci-tracker:<workflow> -->` - one rolling tracker issue per
   repository per workflow. The fallback scan is newest-first and bounded, so a
   recently updated tracker is found even when the repository has hundreds of
@@ -139,8 +141,13 @@ Selection is at most 25 items, oldest-first, with a reserved share for
 paginated in bounded 100-event pages (up to 10 pages); if the budget is
 exhausted before a `needs repro` label event is found, the item is skipped with
 `ageBasis: "unknown-capped"` instead of silently substituting `updated_at`,
-which measures inactivity rather than label age. A zero-item sweep performs no
-API calls.
+which measures inactivity rather than label age. A timeline that is read to the
+end and still has no such event is skipped with `reason:
+"timeline-complete-no-event"` and `ageBasis: "unknown-no-event"`, because a
+complete log without the event is not evidence for any age. `updated_at` /
+`created_at` are used only when the timeline is genuinely unavailable (the
+endpoint is missing or the request failed). A zero-item sweep performs no API
+calls.
 
 ## Modules
 

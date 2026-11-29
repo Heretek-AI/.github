@@ -20,13 +20,16 @@ const { AREA_LABELS } = require('./pr-checks');
 const { TRIAGE_COMMENT_MARKER, buildTriageComment, isBotAuthor } = require('./markers');
 const { upsertTracker } = require('./tracker');
 
-// The comments endpoint is oldest-first, so the scan reads the first pages of
-// the thread. It must not cost one request per page of a flooded thread: the
-// scan stops as soon as the bot's own marker appears and is capped at a small
-// page budget. Six pages (600 comments) still cover the S2 guarantee: a marker
-// past position 500 is located, while a thread of thousands of comments cannot
-// inflate the per-apply request count beyond this budget. A marker older than
-// the budget is not found (documented residual, bounded by design).
+// The comments endpoint is oldest-first and has no reverse ordering, so the
+// rolling marker is located from the NEWEST end: the issue's own comment count
+// gives the last page, and the scan walks backwards toward older pages until it
+// finds the bot's marker. Scanning oldest-first stopped at a fixed 600-comment
+// prefix, so a marker at position 601+ was invisible and every later run posted
+// a duplicate comment. The backwards walk is still hard-bounded at six pages
+// (600 comments), so both the found and not-found cases cost a small, fixed
+// number of GETs and a flooded thread cannot inflate the per-apply request
+// count. When the payload does not declare a comment count the scan falls back
+// to the same bounded walk in the oldest-first direction.
 const COMMENTS_PER_PAGE = 100;
 const COMMENT_SCAN_MAX_PAGES = 6;
 const COMMENT_SCAN_MAX = COMMENTS_PER_PAGE * COMMENT_SCAN_MAX_PAGES;
@@ -87,20 +90,43 @@ function isOwnMarkerComment(comment, botLogin) {
     && isBotAuthor(comment.user, botLogin));
 }
 
-async function applyComment({ client, number, verdict, dryRun, botLogin }) {
+// Locate the bot's rolling marker without ever reading the whole thread. With a
+// declared comment count the scan starts at the last page and walks backwards
+// within COMMENT_SCAN_MAX_PAGES; without one it falls back to the bounded
+// oldest-first walk. Both paths issue at most COMMENT_SCAN_MAX_PAGES GETs.
+async function findOwnMarkerComment({ client, number, commentCount, botLogin }) {
+  if (!Number.isInteger(commentCount) || commentCount < 0) {
+    const comments = await client.listComments(number, {
+      max: COMMENT_SCAN_MAX,
+      perPage: COMMENTS_PER_PAGE,
+      maxPages: COMMENT_SCAN_MAX_PAGES,
+      stopWhen: (batch) => batch.some((comment) => isOwnMarkerComment(comment, botLogin)),
+    });
+    const list = Array.isArray(comments) ? comments : [];
+    return list.find((comment) => isOwnMarkerComment(comment, botLogin)) || null;
+  }
+  const lastPage = Math.max(1, Math.ceil(commentCount / COMMENTS_PER_PAGE));
+  const firstPage = Math.max(1, lastPage - COMMENT_SCAN_MAX_PAGES + 1);
+  for (let page = lastPage; page >= firstPage; page -= 1) {
+    const batch = await client.listComments(number, {
+      max: COMMENTS_PER_PAGE,
+      perPage: COMMENTS_PER_PAGE,
+      maxPages: 1,
+      page,
+    });
+    const list = Array.isArray(batch) ? batch : [];
+    const existing = list.find((comment) => isOwnMarkerComment(comment, botLogin));
+    if (existing) return existing;
+    // An empty page means the declared count was overstated; the thread ends
+    // before here, so older pages cannot contain a newer marker. Stop early.
+    if (list.length === 0) break;
+  }
+  return null;
+}
+
+async function applyComment({ client, number, commentCount, verdict, dryRun, botLogin }) {
   const body = buildTriageComment(verdict);
-  // Scan the thread page by page within a fixed request budget, stopping as
-  // soon as the bot's own marker appears. A marker comment past the first 500
-  // entries is still found (the budget covers 600), but a flood cannot turn one
-  // apply into an unbounded series of GETs.
-  const comments = await client.listComments(number, {
-    max: COMMENT_SCAN_MAX,
-    perPage: COMMENTS_PER_PAGE,
-    maxPages: COMMENT_SCAN_MAX_PAGES,
-    stopWhen: (batch) => batch.some((comment) => isOwnMarkerComment(comment, botLogin)),
-  });
-  const list = Array.isArray(comments) ? comments : [];
-  const existing = list.find((comment) => isOwnMarkerComment(comment, botLogin));
+  const existing = await findOwnMarkerComment({ client, number, commentCount, botLogin });
 
   if (existing) {
     if (existing.body === body) return 'unchanged';
@@ -145,7 +171,10 @@ async function applyIssueOrPull(input) {
     }
   }
 
-  const commentAction = await applyComment({ client, number, verdict, dryRun, botLogin });
+  // getIssue already reported the true comment total; reuse it instead of
+  // paying for another request just to address the last comments page.
+  const commentCount = issue && Number.isInteger(issue.comments) ? issue.comments : undefined;
+  const commentAction = await applyComment({ client, number, commentCount, verdict, dryRun, botLogin });
 
   return {
     ok: true,

@@ -13,7 +13,7 @@ const {
   desiredLabelsFor,
   applyVerdict,
 } = require('../apply');
-const { buildTriageComment } = require('../markers');
+const { buildTriageComment, TRIAGE_COMMENT_MARKER } = require('../markers');
 const { createFakeClient } = require('./helpers/fake-client');
 
 const NOW = new Date('2026-11-28T12:00:00.000Z');
@@ -187,7 +187,7 @@ test('ci verdicts upsert a tracker and never touch an issue directly', async () 
   assert.equal(client.forbiddenCalls().length, 0);
 });
 
-test('a marker comment past the first 500 comments is found (no duplicate post)', async () => {
+test('a marker comment past the first 500 comments is found from the newest page (no duplicate post)', async () => {
   const body = buildTriageComment(verdict());
   const comments = Array.from({ length: 600 }, (_, index) => ({
     id: index + 1,
@@ -207,11 +207,58 @@ test('a marker comment past the first 500 comments is found (no duplicate post)'
   assert.equal(client.calls.filter((call) => call.method === 'createComment').length, 0);
   assert.equal(client.calls.filter((call) => call.method === 'updateComment').length, 0);
   assert.equal(client.commentBodies(5).length, 600);
-  const scan = client.calls.find((call) => call.method === 'listComments');
-  assert.equal(scan.args[1].max, COMMENT_SCAN_MAX);
-  assert.equal(scan.args[1].maxPages, COMMENT_SCAN_MAX_PAGES);
-  assert.ok(COMMENT_SCAN_MAX > 500);
+  // 600 comments means the last page is 6, and the marker at position 551 is on
+  // that page: the scan starts at the newest end, one GET.
+  const scans = client.calls.filter((call) => call.method === 'listComments');
+  assert.equal(scans.length, 1);
+  assert.equal(scans[0].args[1].max, 100);
+  assert.equal(scans[0].args[1].perPage, 100);
+  assert.equal(scans[0].args[1].maxPages, 1);
+  assert.equal(scans[0].args[1].page, 6);
+  assert.equal(COMMENT_SCAN_MAX, 600);
 });
+
+// The rolling comment is located from the newest end. These counts sit on and
+// around the old 600-comment boundary, where an oldest-first prefix scan
+// stopped finding the marker and posted a duplicate.
+for (const priorCount of [599, 600, 601, 2000]) {
+  test(`re-running with ${priorCount} prior comments keeps exactly one rolling marker`, async () => {
+    const comments = Array.from({ length: priorCount }, (_, index) => ({
+      id: index + 1,
+      body: `ordinary comment ${index}`,
+      user: { login: 'someone', type: 'User' },
+    }));
+    const client = createFakeClient({
+      issues: [{ number: 5, labels: ['needs triage'] }],
+      comments: { 5: comments },
+    });
+
+    const first = await apply({ verdict: verdict(), client, now: NOW });
+    assert.equal(first.commentAction, 'created');
+    assert.equal(client.commentBodies(5).length, priorCount + 1);
+
+    // The first apply cannot find a marker: the bounded not-found scan.
+    const firstScans = client.calls.filter((call) => call.method === 'listComments');
+    assert.ok(firstScans.length <= COMMENT_SCAN_MAX_PAGES, `expected at most ${COMMENT_SCAN_MAX_PAGES} GETs, saw ${firstScans.length}`);
+    if (priorCount >= 2000) {
+      assert.equal(firstScans.length, COMMENT_SCAN_MAX_PAGES, 'the not-found scan uses exactly the fixed budget');
+    }
+
+    const second = await apply({ verdict: verdict(), client, now: NOW });
+
+    assert.equal(second.commentAction, 'unchanged');
+    assert.equal(client.commentBodies(5).length, priorCount + 1, 'no duplicate marker comment');
+    assert.equal(
+      client.commentBodies(5).filter((body) => body.includes(TRIAGE_COMMENT_MARKER)).length,
+      1,
+      'exactly one rolling marker',
+    );
+    assert.equal(client.calls.filter((call) => call.method === 'createComment').length, 1);
+    // The marker is the newest comment, so the re-run finds it on the first page.
+    const allScans = client.calls.filter((call) => call.method === 'listComments');
+    assert.equal(allScans.length - firstScans.length, 1, 'the re-run reads exactly the newest page');
+  });
+}
 
 test('a flooded thread stays inside the comment request budget and still finds a real marker', async () => {
   const body = buildTriageComment(verdict());
@@ -220,7 +267,9 @@ test('a flooded thread stays inside the comment request budget and still finds a
     body: `flood comment ${index}`,
     user: { login: 'someone', type: 'User' },
   }));
-  flood[550] = { id: 100001, body, user: { login: 'triage-bot', type: 'Bot' } };
+  // Position 4501 sits inside the newest 600 comments (pages 46-50) but not on
+  // the last page, so the backwards walk is exercised without exceeding its cap.
+  flood[4500] = { id: 100001, body, user: { login: 'triage-bot', type: 'Bot' } };
 
   const client = createFakeClient({
     issues: [{ number: 5, labels: ['needs triage'] }],
@@ -233,18 +282,19 @@ test('a flooded thread stays inside the comment request budget and still finds a
   // request budget for the comment scan.
   const scans = client.calls.filter((call) => call.method === 'listComments');
   assert.ok(scans.length <= COMMENT_SCAN_MAX_PAGES, `expected at most ${COMMENT_SCAN_MAX_PAGES} comment GETs, saw ${scans.length}`);
+  assert.equal(scans.length, 5, 'the walk starts at the newest page and stops at the marker');
   assert.equal(result.commentAction, 'unchanged');
   assert.equal(client.calls.filter((call) => call.method === 'createComment').length, 0);
 });
 
-test('the comment scan stops at the first owned marker instead of reading the thread', async () => {
+test('the comment scan stops at the newest owned marker instead of reading the thread', async () => {
   const body = buildTriageComment(verdict());
   const comments = Array.from({ length: 5000 }, (_, index) => ({
     id: index + 1,
     body: `flood comment ${index}`,
     user: { login: 'someone', type: 'User' },
   }));
-  comments[3] = { id: 100001, body, user: { login: 'triage-bot', type: 'Bot' } };
+  comments[4999] = { id: 100001, body, user: { login: 'triage-bot', type: 'Bot' } };
 
   const client = createFakeClient({
     issues: [{ number: 5, labels: ['needs triage'] }],
