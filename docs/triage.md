@@ -95,8 +95,8 @@ the `mode` input.
 | Mode | Caller event | `run_id` | What happens |
 | --- | --- | --- | --- |
 | `issue` | `issues: [opened, edited, reopened]` | issue number | One verdict for the issue; label reconciliation and one marker comment |
-| `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | Deterministic `area/*` labelling from changed paths (no model), then one agent verdict; one marker comment |
-| `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | One verdict for the run; labels on the associated PR when one exists and an upsert into that workflow's tracker issue |
+| `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | One agent verdict in `review`; in `apply` the verdict is validated first, then deterministic `area/*` labelling from changed paths runs (no model), then the verdict's labels and one marker comment are written |
+| `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | Collects the failing run and its jobs, then upserts exactly one rolling tracker issue per repository per workflow; no labels, no marker comment and no pull request linkage |
 | `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | ignored | Deterministic backlog pass: selects at most 25 issues oldest-first and demotes stale `needs repro` issues |
 
 Notes:
