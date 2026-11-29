@@ -67,7 +67,7 @@
   {
     "name": "needs-human",
     "color": "cf222e",
-    "description": "A human decision is required before automation continues"
+    "description": "Human attention requested; automation treats this as a signal, not a halt"
   },
   {
     "name": "priority/p0",
