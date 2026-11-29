@@ -123,8 +123,15 @@ jobs:
 
   command:
     name: Triage slash command
+    # A `/triage` comment on an org-sync pull request is skipped. issue_comment
+    # payloads carry no top-level pull_request, so the PR is detected through
+    # issue.pull_request and the `chore(org-sync)` title convention (no API call).
     if: >-
       github.event_name == 'issue_comment'
+      && (
+        github.event.issue.pull_request == null
+        || !startsWith(github.event.issue.title, 'chore(org-sync)')
+      )
       && github.event.comment.user.type != 'Bot'
       && (
         github.event.comment.author_association == 'MEMBER'
