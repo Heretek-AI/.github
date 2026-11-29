@@ -17,7 +17,7 @@ name: Triage
 # job is later changed to write with a GitHub App token.
 #
 # Routes:
-#   issues            -> mode issue  (issue number; `opened` only)
+#   issues            -> mode issue  (issue number; opened, edited, reopened)
 #   pull_request_target -> mode pr   (base-only checkout; never PR code)
 #   workflow_run      -> mode ci     (failed or cancelled run)
 #   issue_comment     -> mode pr/issue for a `/triage` slash command
@@ -30,11 +30,16 @@ name: Triage
 # meaningful only for same-repository PRs, whose action token belongs to the
 # base repository. This is deliberate, not a missing configuration.
 #
-# Burst bound: `issues` listens to `opened` only (edits do not re-trigger a
-# metered LLM run), and the workflow-wide `concurrency` group below allows one
-# running plus at most one queued triage run for the repository. A burst of new
-# issues cannot fan out into N concurrent 20-minute agent runs; the newest
-# pending run replaces an older pending one because cancel-in-progress is false.
+# Burst bound: `issues` deliberately includes `edited` and `reopened` as well as
+# `opened` so that a reporter can supply a reproduction on an issue triage
+# labelled `needs repro` and get it re-triaged, and so a reopened issue is
+# re-examined. That is the ONLY path that can re-triage a `needs repro` issue:
+# the daily sweep ships no issue bodies or comments, so it cannot see such an
+# edit. Fan-out is bounded by the workflow-wide `concurrency` group below rather
+# than by narrowing the event list: it allows one running plus at most one
+# queued triage run for the repository, so a burst of triggers cannot fan out
+# into N concurrent 20-minute agent runs; the newest pending run replaces an
+# older pending one because cancel-in-progress is false.
 #
 # The reusable workflow collects evidence, asks the LLM for schema-shaped
 # verdicts, and applies only validated label/comment/tracker writes. Automated
@@ -45,7 +50,7 @@ name: Triage
 
 on: # zizmor: ignore[dangerous-triggers] pull_request_target and workflow_run are required routing triggers; the reusable workflow never checks out PR code and the review job holds only a read-only contents: read token.
   issues:
-    types: [opened]
+    types: [opened, edited, reopened]
 
   # Base-branch context only: the reusable workflow never checks out the pull
   # request head, so fork code is never executed. PR review stays in ocr.yml.
