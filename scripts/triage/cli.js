@@ -9,11 +9,12 @@
 //   2  usage or configuration error (bad flags, missing GITHUB_TOKEN/REPOSITORY)
 
 const fs = require('node:fs/promises');
+const { constants: FS_CONSTANTS } = require('node:fs');
 const path = require('node:path');
 
 const { createClient } = require('./github');
 const { collectEvidence } = require('./collect');
-const { validateVerdict } = require('./verdict');
+const { SUBJECT_KINDS, validateVerdict } = require('./verdict');
 const { applyVerdict } = require('./apply');
 const { mapPathsToAreas, derivePrSignals } = require('./pr-checks');
 const { runSweep } = require('./sweep');
@@ -23,7 +24,7 @@ const COMMANDS = Object.freeze(['collect', 'validate', 'apply', 'prlabels', 'swe
 const COMMAND_FLAGS = Object.freeze({
   collect: ['mode', 'out', 'run-id', 'max-items'],
   validate: ['in', 'out'],
-  apply: ['in', 'subject', 'bot-login', 'dry-run'],
+  apply: ['in', 'subject', 'kind', 'bot-login', 'dry-run'],
   prlabels: ['pr', 'base', 'dry-run'],
   sweep: ['max-items', 'dry-run'],
 });
@@ -34,7 +35,7 @@ const USAGE = [
   'Usage:',
   '  node scripts/triage/cli.js collect --mode <issue|pr|ci|sweep> --out <dir> [--run-id N] [--max-items N]',
   '  node scripts/triage/cli.js validate --in <verdict.json> [--out <validated.json>]',
-  '  node scripts/triage/cli.js apply --in <validated.json> --subject <N> [--bot-login <login>] [--dry-run]',
+  '  node scripts/triage/cli.js apply --in <validated.json> --kind <issue|pr|ci> --subject <N> [--bot-login <login>] [--dry-run]',
   '  node scripts/triage/cli.js prlabels --pr <N> --base <ref> [--dry-run]',
   '  node scripts/triage/cli.js sweep --max-items <N> [--dry-run]',
 ].join('\n');
@@ -194,12 +195,42 @@ async function resolveContainedPath(io, inputPath, purpose) {
   return resolved;
 }
 
+// `--in` is untrusted workflow output. Cap the read so a huge (or deliberately
+// inflated) file cannot exhaust memory, and open with O_NOFOLLOW so the final
+// path component cannot be swapped for a symlink between the containment lstat
+// and the open. A bounded read later rejects a file that grows past the cap.
+const MAX_INPUT_BYTES = 1024 * 1024;
+const NOFOLLOW = FS_CONSTANTS.O_NOFOLLOW || 0;
+
 async function readJsonFile(file) {
-  let text;
+  let handle;
   try {
-    text = await fs.readFile(file, 'utf8');
+    handle = await fs.open(file, FS_CONSTANTS.O_RDONLY | NOFOLLOW);
   } catch (error) {
     throw new Error(`cannot read ${file}: ${error.message}`);
+  }
+  let text;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw new Error(`cannot read ${file}: not a regular file`);
+    }
+    if (stat.size > MAX_INPUT_BYTES) {
+      throw new Error(`cannot read ${file}: file is larger than ${MAX_INPUT_BYTES} bytes`);
+    }
+    const buffer = Buffer.alloc(MAX_INPUT_BYTES + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset > MAX_INPUT_BYTES) {
+      throw new Error(`cannot read ${file}: file is larger than ${MAX_INPUT_BYTES} bytes`);
+    }
+    text = buffer.subarray(0, offset).toString('utf8');
+  } finally {
+    await handle.close();
   }
   try {
     return JSON.parse(text);
@@ -211,7 +242,15 @@ async function readJsonFile(file) {
 async function writeJsonFile(file, value) {
   const directory = path.dirname(file);
   await fs.mkdir(directory, { recursive: true });
-  await fs.writeFile(file, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  const handle = await fs.open(
+    file,
+    FS_CONSTANTS.O_WRONLY | FS_CONSTANTS.O_CREAT | FS_CONSTANTS.O_TRUNC | NOFOLLOW,
+  );
+  try {
+    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  } finally {
+    await handle.close();
+  }
 }
 
 async function commandCollect(flags, io) {
@@ -276,20 +315,41 @@ async function commandValidate(flags, io) {
   return 0;
 }
 
+// `--kind` is supplied by the workflow that triggered the apply job. The
+// verdict does not get to choose it: binding both the kind and the number keeps
+// an issue-triggered verdict from rerouting into the CI tracker writer.
+
+// An empty or whitespace-only --bot-login must not silently disable the pin.
+// The environment fallback is optional, but if set it is trimmed (empty means
+// "no pin", which still requires `user.type === "Bot"`).
+function resolveBotLogin(flags, io) {
+  if (flags['bot-login'] !== undefined) {
+    const trimmed = String(flags['bot-login']).trim();
+    if (trimmed === '') throw new UsageError('--bot-login must not be empty');
+    return trimmed;
+  }
+  const fromEnv = io.env.TRIAGE_BOT_LOGIN;
+  if (typeof fromEnv !== 'string') return undefined;
+  const trimmed = fromEnv.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
 async function commandApply(flags, io) {
   const inputFile = await resolveContainedPath(io, requireFlag(flags, 'in'), 'in');
+  const kind = requireFlag(flags, 'kind');
+  if (!SUBJECT_KINDS.includes(kind)) {
+    throw new UsageError(`--kind must be one of: ${SUBJECT_KINDS.join(', ')}`);
+  }
   const subjectNumber = parsePositiveInteger(requireFlag(flags, 'subject'), 'subject');
+  const botLogin = resolveBotLogin(flags, io);
   const payload = await readJsonFile(inputFile);
   const client = makeClient(io);
-  const botLogin = flags['bot-login'] !== undefined
-    ? flags['bot-login']
-    : (typeof io.env.TRIAGE_BOT_LOGIN === 'string' ? io.env.TRIAGE_BOT_LOGIN : undefined);
   const result = await applyVerdict({
     verdict: payload,
     client,
     dryRun: flags['dry-run'] === true,
     now: io.now,
-    expectedSubject: { number: subjectNumber, repository: client.repository },
+    expectedSubject: { kind, number: subjectNumber, repository: client.repository },
     botLogin,
   });
   printJson(io, result);

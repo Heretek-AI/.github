@@ -147,6 +147,10 @@ function createClient(options) {
     const perPage = Number.isInteger(opts.perPage) && opts.perPage > 0 ? Math.min(opts.perPage, 100) : 100;
     const max = Number.isInteger(opts.max) && opts.max > 0 ? opts.max : 300;
     const maxPages = Number.isInteger(opts.maxPages) && opts.maxPages > 0 ? opts.maxPages : 10;
+    // Callers that only need one item (for example the triage marker comment)
+    // can stop the scan as soon as it appears instead of paging the whole
+    // thread. The predicate sees the accumulated items.
+    const stopWhen = typeof opts.stopWhen === 'function' ? opts.stopWhen : null;
     const items = [];
     let page = 1;
     while (items.length < max && page <= maxPages) {
@@ -158,6 +162,7 @@ function createClient(options) {
         throw new GitHubError(`GitHub GET ${route} did not return an array`, { method: 'GET', route });
       }
       items.push(...batch);
+      if (stopWhen && stopWhen(items)) break;
       if (batch.length < perPage) break;
       page += 1;
     }
@@ -166,9 +171,8 @@ function createClient(options) {
 
   const issueRoute = (number) => `/repos/${owner}/${repo}/issues/${assertPositiveInteger(number, 'issue number')}`;
 
-  return {
+  const client = {
     repository,
-    token,
     apiBase,
     request,
     paginate,
@@ -282,6 +286,18 @@ function createClient(options) {
       return items.slice(0, Number.isInteger(opts.max) && opts.max > 0 ? opts.max : 50);
     },
   };
+
+  // `token` stays reachable for diagnostics/tests but is not enumerable, so
+  // spreading or serialising the client cannot leak the credential. `request`
+  // and `paginate` stay public on purpose: they are the single, narrow REST
+  // surface every other module builds on.
+  Object.defineProperty(client, 'token', {
+    value: token,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  return client;
 }
 
 module.exports = {

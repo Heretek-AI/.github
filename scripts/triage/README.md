@@ -12,7 +12,7 @@ command needs a Node whose test runner expands globs (Node 22+).
 ```
 node scripts/triage/cli.js collect --mode <issue|pr|ci|sweep> --out <dir> [--run-id N] [--max-items N]
 node scripts/triage/cli.js validate --in <verdict.json> [--out <validated.json>]
-node scripts/triage/cli.js apply --in <validated.json> --subject <N> [--bot-login <login>] [--dry-run]
+node scripts/triage/cli.js apply --in <validated.json> --kind <issue|pr|ci> --subject <N> [--bot-login <login>] [--dry-run]
 node scripts/triage/cli.js prlabels --pr <N> --base <ref> [--dry-run]
 node scripts/triage/cli.js sweep --max-items <N> [--dry-run]
 ```
@@ -21,11 +21,20 @@ For `--mode issue` and `--mode pr`, `--run-id` is the issue or pull request
 number and is required. For `--mode ci` it is the workflow run id and is
 required. `--mode sweep` does not need it.
 
-For `apply`, `--subject` is the triggering issue/PR number (or the workflow run
-id for a `ci` verdict) and must match `verdict.subject.number` / `runId`. The
-repository comes from `GITHUB_REPOSITORY`; a verdict cannot retarget a different
-issue or repository. `--bot-login` pins the account whose marker comment and
-tracker issue are trusted (`TRIAGE_BOT_LOGIN` is the environment fallback).
+For `apply`, `--kind` is **required** and is the kind of the triggering subject
+(`issue`, `pr` or `ci`). `--subject` is the triggering issue/PR number (or the
+workflow run id for `ci`). Both are supplied by the workflow that triggered the
+job, never by the verdict, and the verdict must match both: `subject.kind` must
+equal `--kind`, and `subject.number` (or `subject.runId` for `ci`) must equal
+`--subject`. A missing or invalid expectation is an error, not a skipped check,
+so an issue-triggered verdict cannot claim `kind: "ci"` and reroute into the
+tracker writer. The repository comes from `GITHUB_REPOSITORY`; a verdict cannot
+retarget a different issue or repository.
+
+`--bot-login` pins the account whose marker comment and tracker issue are
+trusted (`TRIAGE_BOT_LOGIN` is the environment fallback). An empty or
+whitespace-only `--bot-login` is a usage error; the pin is never silently
+disabled.
 
 ## Paths
 
@@ -33,6 +42,16 @@ tracker issue are trusted (`TRIAGE_BOT_LOGIN` is the environment fallback).
 directory, or `TRIAGE_BASE_DIR`). Absolute paths, `..`, and symlinks that leave
 that directory are rejected with exit code 2. `collect` only ever writes
 `<out>/evidence.json`.
+
+`--in` is capped at 1 MiB: larger files exit non-zero with a "larger than
+1048576 bytes" message instead of being read into memory. Reads open with
+`O_NOFOLLOW` and `fstat` the resulting handle (regular file, size cap); writes
+open with `O_NOFOLLOW` too. That closes the final-component swap between the
+containment `lstat` and the open. The residual TOCTOU is a *parent directory*
+being replaced with a symlink between the `lstat` walk and the open; closing
+that would require `openat2` with `RESOLVE_BENEATH` (Linux 5.6+), which Node
+does not expose portably, so it is documented rather than silently assumed
+away.
 
 ## Environment
 
@@ -73,20 +92,24 @@ never discovered from the API.
 ## Markers and idempotency
 
 - `<!-- teamwork:triage -->` - one rolling triage comment per subject. The
-  whole comment thread is scanned (bounded) so a marker past the first page is
-  still found.
+  comment thread is scanned page by page within a fixed budget of 6 pages
+  (600 comments), and the scan stops as soon as the bot's own marker appears.
+  That keeps the guarantee that a marker past position 500 is still found while
+  a flooded thread cannot inflate the per-apply request count.
 - `<!-- teamwork:ci-tracker:<workflow> -->` - one rolling tracker issue per
   repository per workflow. The fallback scan is newest-first and bounded, so a
   recently updated tracker is found even when the repository has hundreds of
   older issues.
 
-Markers only count when the **bot authored** the comment/issue: the pinned
-`--bot-login` login must match, or, without a pin, GitHub must report
-`user.type === "Bot"`. A user who pre-comments the marker cannot hijack dedupe.
+Markers only count when the **bot authored** the comment/issue: GitHub must
+report `user.type === "Bot"`, and when `--bot-login` / `TRIAGE_BOT_LOGIN` pins a
+login the exact login must match too. A login match without the Bot flag never
+counts, so a user who pre-comments the marker cannot hijack dedupe.
 
 Evidence text is neutralised before it is rendered: HTML is escaped, `@`
 mentions are broken, Unicode bidi and zero-width characters are stripped, and
-markdown heading/link/image syntax is escaped.
+markdown syntax is escaped — including ATX (`#`) headings and setext (`-`/`=`)
+heading underlines, links and images.
 
 ## Modules
 
@@ -101,6 +124,12 @@ markdown heading/link/image syntax is escaped.
 | `sweep.js` | Oldest-first backlog selection and `needs repro` demotion |
 | `github.js` | Thin REST wrapper over global `fetch` |
 | `markers.js` | Marker constants and body builders |
+
+The `github.js` client exposes `request` and `paginate` on purpose: they are the
+single narrow REST surface the other modules build on, and `paginate` accepts a
+`stopWhen` predicate so a scan can bound its own request count. The bearer
+`token` is stored as a non-enumerable, non-writable property, so spreading or
+serialising the client cannot leak the credential.
 
 ## Tests
 

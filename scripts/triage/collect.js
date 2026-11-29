@@ -174,12 +174,32 @@ async function collectIssue(client, number, now) {
   if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
     throw new Error(`issue #${issueNumber} returned an invalid payload`);
   }
-  const allComments = await client.listComments(issueNumber, {
-    max: LIMITS.comments * 2,
-    perPage: 100,
-  });
-  const list = Array.isArray(allComments) ? allComments : [];
+  // The comments endpoint is oldest-first and has no reverse ordering. Fetching
+  // a small prefix and then slicing its tail yields the middle of the thread,
+  // not the newest comments: a 200-comment issue would keep comments 21..40.
+  // Use the issue's own comment count to address the LAST page instead, and
+  // keep only the tail of that page. One request covers LIMITS.comments because
+  // perPage (100) is larger than the retained window (20).
+  const declaredCount = Number.isInteger(issue.comments) && issue.comments >= 0
+    ? issue.comments
+    : null;
+  const perPage = 100;
+  let list = [];
+  if (declaredCount !== 0) {
+    const lastPage = declaredCount === null ? 1 : Math.max(1, Math.ceil(declaredCount / perPage));
+    const comments = await client.listComments(issueNumber, {
+      max: perPage,
+      perPage,
+      page: lastPage,
+      maxPages: 1,
+    });
+    list = Array.isArray(comments) ? comments : [];
+  }
   const kept = list.slice(-LIMITS.comments);
+  // Report the true totals. When the payload omits the count (older fixtures,
+  // not the real API) fall back to what was actually fetched and say so by
+  // construction rather than claiming the whole thread was read.
+  const commentCount = declaredCount === null ? list.length : declaredCount;
   return {
     schemaVersion: SCHEMA_VERSION,
     mode: 'issue',
@@ -201,8 +221,9 @@ async function collectIssue(client, number, now) {
       createdAt: isoString(comment.created_at),
       body: truncate(comment.body, LIMITS.comment),
     })),
-    commentCount: list.length,
-    omittedComments: Math.max(0, list.length - kept.length),
+    commentsTruncated: kept.length < commentCount,
+    commentCount,
+    omittedComments: Math.max(0, commentCount - kept.length),
   };
 }
 
@@ -287,6 +308,18 @@ async function collectCi(client, runId, now) {
 
 async function collectSweep(client, maxItems, now) {
   const limit = clampMaxItems(maxItems, DEFAULT_MAX_ITEMS);
+  // A zero-item sweep is a no-op. Returning before the two list calls keeps
+  // maxItems=0 from still costing a bounded (but non-zero) fetch.
+  if (limit === 0) {
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      mode: 'sweep',
+      repository: client.repository,
+      generatedAt: isoString(now),
+      maxItems: 0,
+      items: [],
+    };
+  }
   // The issues endpoint also returns pull requests, so fetch a little more than
   // the requested cap and filter before slicing.
   const issues = await client.listIssues({

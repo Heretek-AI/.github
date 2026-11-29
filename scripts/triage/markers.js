@@ -56,6 +56,10 @@ function neutralize(text, maxLen) {
   value = value.replace(/@/g, '@\u200B');
   // Escape markdown so a reason cannot become a heading, link, image or code.
   value = value.replace(MARKDOWN_PATTERN, '\\$1');
+  // ATX headings (`#`) are escaped above, but a line of only `-` or `=` under a
+  // preceding line is a setext heading. Escape the leading run of either so a
+  // multi-line summary cannot render as a heading.
+  value = value.replace(/^([-=]+)/gm, '\\$1');
   if (Number.isInteger(maxLen) && maxLen > 0 && value.length > maxLen) {
     value = `${value.slice(0, maxLen)}…`;
   }
@@ -63,18 +67,20 @@ function neutralize(text, maxLen) {
 }
 
 // A marker comment or tracker issue only counts when the bot authored it.
-// Callers pinned to a login (from the workflow) must match it exactly; callers
-// without a pinned login only trust GitHub's `type: "Bot"` account flag. A
-// regular user can set neither, so a pre-existing attacker comment/issue can
-// never hijack dedupe.
+// Callers pinned to a login (from the workflow) must match it exactly AND carry
+// GitHub's `type: "Bot"` account flag: a login match alone is not enough (an
+// app installation can share a login, and a missing type must never be treated
+// as "bot"). Callers without a pin only trust `type: "Bot"`. A regular user can
+// satisfy neither, so a pre-existing attacker comment/issue can never hijack
+// dedupe.
 function isBotAuthor(user, botLogin) {
   if (!user || typeof user !== 'object') return false;
   const login = typeof user.login === 'string' ? user.login : '';
-  if (login === '') return false;
+  if (login === '' || user.type !== 'Bot') return false;
   if (typeof botLogin === 'string' && botLogin !== '') {
-    return login === botLogin && (user.type === undefined || user.type === 'Bot');
+    return login === botLogin;
   }
-  return user.type === 'Bot';
+  return true;
 }
 
 function formatConfidence(confidence) {

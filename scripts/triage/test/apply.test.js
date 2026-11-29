@@ -9,6 +9,7 @@ const {
   ALLOWED_LABELS,
   REMOVABLE_LABELS,
   COMMENT_SCAN_MAX,
+  COMMENT_SCAN_MAX_PAGES,
   desiredLabelsFor,
   applyVerdict,
 } = require('../apply');
@@ -16,6 +17,23 @@ const { buildTriageComment } = require('../markers');
 const { createFakeClient } = require('./helpers/fake-client');
 
 const NOW = new Date('2026-11-28T12:00:00.000Z');
+
+// Tests that exercise label/comment behaviour still need a triggering subject.
+// Binding itself is tested explicitly with applyVerdict below.
+function apply(input) {
+  const options = input || {};
+  if (options.expectedSubject !== undefined) return applyVerdict(options);
+  const subject = options.verdict && options.verdict.subject ? options.verdict.subject : {};
+  const kind = ['issue', 'pr', 'ci'].includes(subject.kind) ? subject.kind : 'issue';
+  return applyVerdict({
+    ...options,
+    expectedSubject: {
+      kind,
+      number: kind === 'ci' ? subject.runId : subject.number,
+      repository: 'own/repo',
+    },
+  });
+}
 
 function verdict(overrides) {
   return {
@@ -35,7 +53,7 @@ function verdict(overrides) {
 
 test('an invalid verdict is refused with zero client calls', async () => {
   const client = createFakeClient({ issues: [{ number: 5 }] });
-  const result = await applyVerdict({ verdict: { ...verdict(), extra: true }, client, now: NOW });
+  const result = await apply({ verdict: { ...verdict(), extra: true }, client, now: NOW });
 
   assert.equal(result.ok, false);
   assert.equal(result.applied, false);
@@ -69,7 +87,7 @@ test('applies labels additively and reconciles only managed labels', async () =>
       labels: ['needs triage', 'priority/p0', 'area/ci', 'needs-human', 'human-only'],
     }],
   });
-  const result = await applyVerdict({ verdict: verdict(), client, now: NOW });
+  const result = await apply({ verdict: verdict(), client, now: NOW });
 
   assert.equal(result.ok, true);
   assert.deepEqual(result.labelsAdded, ['area/docs', 'bug', 'priority/p2']);
@@ -89,9 +107,9 @@ test('applies labels additively and reconciles only managed labels', async () =>
 test('re-running is idempotent: one marker comment, no duplicate writes', async () => {
   const client = createFakeClient({ issues: [{ number: 5, labels: ['needs triage'] }] });
 
-  const first = await applyVerdict({ verdict: verdict(), client, now: NOW });
+  const first = await apply({ verdict: verdict(), client, now: NOW });
   const afterFirst = client.writeCalls().length;
-  const second = await applyVerdict({ verdict: verdict(), client, now: NOW });
+  const second = await apply({ verdict: verdict(), client, now: NOW });
 
   assert.equal(first.commentAction, 'created');
   assert.equal(second.commentAction, 'unchanged');
@@ -103,7 +121,7 @@ test('re-running is idempotent: one marker comment, no duplicate writes', async 
 
 test('dry-run performs zero writes and reports the plan', async () => {
   const client = createFakeClient({ issues: [{ number: 5, labels: ['needs triage'] }] });
-  const result = await applyVerdict({ verdict: verdict(), client, now: NOW, dryRun: true });
+  const result = await apply({ verdict: verdict(), client, now: NOW, dryRun: true });
 
   assert.equal(result.ok, true);
   assert.equal(result.applied, false);
@@ -119,10 +137,10 @@ test('dry-run performs zero writes and reports the plan', async () => {
 test('suspectedInjection adds needs-human and later runs never remove it', async () => {
   const client = createFakeClient({ issues: [{ number: 5, labels: ['needs triage'] }] });
 
-  await applyVerdict({ verdict: verdict({ suspectedInjection: true }), client, now: NOW });
+  await apply({ verdict: verdict({ suspectedInjection: true }), client, now: NOW });
   assert.ok(client.labelNames(5).includes('needs-human'));
 
-  const second = await applyVerdict({
+  const second = await apply({
     verdict: verdict({ suspectedInjection: false, state: null, areas: [] }),
     client,
     now: NOW,
@@ -150,7 +168,7 @@ test('ci verdicts upsert a tracker and never touch an issue directly', async () 
     return originalCreate(input);
   };
 
-  const result = await applyVerdict({
+  const result = await apply({
     verdict: verdict({
       subject: { kind: 'ci', number: null, runId: 77, workflow: 'ci.yml' },
       state: null,
@@ -184,7 +202,7 @@ test('a marker comment past the first 500 comments is found (no duplicate post)'
     enforceListCommentsMax: true,
   });
 
-  const result = await applyVerdict({ verdict: verdict(), client, now: NOW });
+  const result = await apply({ verdict: verdict(), client, now: NOW });
 
   assert.equal(result.commentAction, 'unchanged');
   assert.equal(client.calls.filter((call) => call.method === 'createComment').length, 0);
@@ -192,7 +210,54 @@ test('a marker comment past the first 500 comments is found (no duplicate post)'
   assert.equal(client.commentBodies(5).length, 600);
   const scan = client.calls.find((call) => call.method === 'listComments');
   assert.equal(scan.args[1].max, COMMENT_SCAN_MAX);
+  assert.equal(scan.args[1].maxPages, COMMENT_SCAN_MAX_PAGES);
   assert.ok(COMMENT_SCAN_MAX > 500);
+});
+
+test('a flooded thread stays inside the comment request budget and still finds a real marker', async () => {
+  const body = buildTriageComment(verdict());
+  const flood = Array.from({ length: 5000 }, (_, index) => ({
+    id: index + 1,
+    body: `flood comment ${index}`,
+    user: { login: 'someone', type: 'User' },
+  }));
+  flood[550] = { id: 100001, body, user: { login: 'triage-bot', type: 'Bot' } };
+
+  const client = createFakeClient({
+    issues: [{ number: 5, labels: ['needs triage'] }],
+    comments: { 5: flood },
+    enforceListCommentsMax: true,
+  });
+
+  const result = await apply({ verdict: verdict(), client, now: NOW });
+
+  // One recorded listComments call == one GET. The page budget is the per-apply
+  // request budget for the comment scan.
+  const scans = client.calls.filter((call) => call.method === 'listComments');
+  assert.ok(scans.length <= COMMENT_SCAN_MAX_PAGES, `expected at most ${COMMENT_SCAN_MAX_PAGES} comment GETs, saw ${scans.length}`);
+  assert.equal(result.commentAction, 'unchanged');
+  assert.equal(client.calls.filter((call) => call.method === 'createComment').length, 0);
+});
+
+test('the comment scan stops at the first owned marker instead of reading the thread', async () => {
+  const body = buildTriageComment(verdict());
+  const comments = Array.from({ length: 5000 }, (_, index) => ({
+    id: index + 1,
+    body: `flood comment ${index}`,
+    user: { login: 'someone', type: 'User' },
+  }));
+  comments[3] = { id: 100001, body, user: { login: 'triage-bot', type: 'Bot' } };
+
+  const client = createFakeClient({
+    issues: [{ number: 5, labels: ['needs triage'] }],
+    comments: { 5: comments },
+    enforceListCommentsMax: true,
+  });
+
+  const result = await apply({ verdict: verdict(), client, now: NOW });
+
+  assert.equal(result.commentAction, 'unchanged');
+  assert.equal(client.calls.filter((call) => call.method === 'listComments').length, 1);
 });
 
 test('a marker comment authored by someone else is never adopted', async () => {
@@ -202,7 +267,7 @@ test('a marker comment authored by someone else is never adopted', async () => {
     comments: { 5: [{ id: 1, body: hijack, user: { login: 'attacker', type: 'User' } }] },
   });
 
-  const result = await applyVerdict({ verdict: verdict(), client, now: NOW });
+  const result = await apply({ verdict: verdict(), client, now: NOW });
 
   assert.equal(result.commentAction, 'created');
   assert.equal(client.calls.filter((call) => call.method === 'updateComment').length, 0);
@@ -218,7 +283,7 @@ test('a bot-typed marker from another login is rejected when a bot login is pinn
     comments: { 5: [{ id: 1, body: hijack, user: { login: 'other-bot', type: 'Bot' } }] },
   });
 
-  const result = await applyVerdict({
+  const result = await apply({
     verdict: verdict(),
     client,
     now: NOW,
@@ -233,11 +298,11 @@ test('apply refuses a verdict that targets a different issue before any client c
   const client = createFakeClient({ issues: [{ number: 1 }, { number: 42 }] });
   const injected = verdict({ subject: { kind: 'issue', number: 42, runId: null, workflow: null } });
 
-  const result = await applyVerdict({
+  const result = await apply({
     verdict: injected,
     client,
     now: NOW,
-    expectedSubject: { number: 1, repository: 'own/repo' },
+    expectedSubject: { kind: 'issue', number: 1, repository: 'own/repo' },
   });
 
   assert.equal(result.ok, false);
@@ -248,11 +313,11 @@ test('apply refuses a verdict that targets a different issue before any client c
 
 test('apply refuses a verdict for another repository before any client call', async () => {
   const client = createFakeClient({ issues: [{ number: 5 }] });
-  const result = await applyVerdict({
+  const result = await apply({
     verdict: verdict(),
     client,
     now: NOW,
-    expectedSubject: { number: 5, repository: 'other/repo' },
+    expectedSubject: { kind: 'issue', number: 5, repository: 'other/repo' },
   });
 
   assert.equal(result.ok, false);
@@ -262,14 +327,107 @@ test('apply refuses a verdict for another repository before any client call', as
 
 test('apply accepts the matching triggering subject', async () => {
   const client = createFakeClient({ issues: [{ number: 5, labels: ['needs triage'] }] });
+  const result = await apply({
+    verdict: verdict(),
+    client,
+    now: NOW,
+    expectedSubject: { kind: 'issue', number: 5, repository: 'own/repo' },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.subject.number, 5);
+});
+
+test('an issue-triggered verdict claiming kind "ci" is rejected with zero client calls', async () => {
+  const client = createFakeClient({ issues: [{ number: 42 }], searchResults: [] });
+  const injected = verdict({
+    subject: { kind: 'ci', number: null, runId: 42, workflow: 'injected-token' },
+    state: null,
+  });
+
   const result = await applyVerdict({
+    verdict: injected,
+    client,
+    now: NOW,
+    expectedSubject: { kind: 'issue', number: 42, repository: 'own/repo' },
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.applied, false);
+  assert.ok(result.errors.some((error) => error.path === 'subject.kind'));
+  // Reaching applyCi would call searchIssues/listIssues and then createIssue.
+  assert.equal(client.calls.length, 0);
+  assert.equal(client.calls.filter((call) => call.method === 'createIssue').length, 0);
+});
+
+test('a ci-triggered verdict claiming kind "issue" is rejected with zero client calls', async () => {
+  const client = createFakeClient({ issues: [{ number: 42 }], searchResults: [] });
+  const injected = verdict({
+    subject: { kind: 'issue', number: 42, runId: null, workflow: null },
+  });
+
+  const result = await applyVerdict({
+    verdict: injected,
+    client,
+    now: NOW,
+    expectedSubject: { kind: 'ci', number: 42, repository: 'own/repo' },
+  });
+
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((error) => error.path === 'subject.kind'));
+  assert.equal(client.calls.length, 0);
+});
+
+test('a ci verdict with the matching kind and run id is accepted', async () => {
+  const client = createFakeClient({ searchResults: [] });
+  const result = await applyVerdict({
+    verdict: verdict({
+      subject: { kind: 'ci', number: null, runId: 77, workflow: 'ci.yml' },
+      state: null,
+    }),
+    client,
+    now: NOW,
+    expectedSubject: { kind: 'ci', number: 77, repository: 'own/repo' },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.tracker.action, 'created');
+});
+
+test('a missing or invalid expected kind or number is an error, never a silent skip', async () => {
+  const client = createFakeClient({ issues: [{ number: 5 }], searchResults: [] });
+
+  const missingKind = await applyVerdict({
     verdict: verdict(),
     client,
     now: NOW,
     expectedSubject: { number: 5, repository: 'own/repo' },
   });
-  assert.equal(result.ok, true);
-  assert.equal(result.subject.number, 5);
+  assert.equal(missingKind.ok, false);
+  assert.ok(missingKind.errors.some((error) => error.path === 'subject.kind'));
+
+  const badKind = await applyVerdict({
+    verdict: verdict(),
+    client,
+    now: NOW,
+    expectedSubject: { kind: 'workflow', number: 5, repository: 'own/repo' },
+  });
+  assert.equal(badKind.ok, false);
+  assert.ok(badKind.errors.some((error) => error.path === 'subject.kind'));
+
+  const badNumber = await applyVerdict({
+    verdict: verdict(),
+    client,
+    now: NOW,
+    expectedSubject: { kind: 'issue', number: 0, repository: 'own/repo' },
+  });
+  assert.equal(badNumber.ok, false);
+  assert.ok(badNumber.errors.some((error) => error.path === 'subject.number'));
+
+  const noExpectation = await applyVerdict({ verdict: verdict(), client, now: NOW });
+  assert.equal(noExpectation.ok, false);
+  assert.ok(noExpectation.errors.some((error) => error.path === 'subject.kind'));
+
+  assert.equal(client.calls.length, 0);
 });
 
 test('a null state or priority means no opinion: existing labels are kept', async () => {
@@ -277,7 +435,7 @@ test('a null state or priority means no opinion: existing labels are kept', asyn
     issues: [{ number: 5, labels: ['needs triage', 'priority/p0'] }],
   });
 
-  const result = await applyVerdict({
+  const result = await apply({
     verdict: verdict({ state: null, priority: null, areas: [] }),
     client,
     now: NOW,

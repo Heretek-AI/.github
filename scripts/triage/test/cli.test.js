@@ -168,7 +168,7 @@ test('apply --dry-run makes no write requests', async (t) => {
   });
 
   const captured = io(fetchImpl);
-  const code = await main(['apply', '--in', input, '--subject', '5', '--dry-run'], captured.options);
+  const code = await main(['apply', '--in', input, '--kind', 'issue', '--subject', '5', '--dry-run'], captured.options);
 
   assert.equal(code, 0);
   const methods = fetchImpl.calls.map((call) => call.method);
@@ -217,13 +217,89 @@ test('apply refuses a verdict for a different subject before any request', async
     throw new Error('a rejected verdict must not reach the network');
   });
   const captured = io(fetchImpl, { baseDir: dir });
-  const code = await main(['apply', '--in', input, '--subject', '1', '--dry-run'], captured.options);
+  const code = await main(['apply', '--in', input, '--kind', 'issue', '--subject', '1', '--dry-run'], captured.options);
 
   assert.equal(code, 1);
   const result = JSON.parse(captured.out.join(''));
   assert.equal(result.ok, false);
   assert.ok(result.errors.some((error) => error.path === 'subject.number'));
   assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('apply requires --kind and rejects an unknown kind', async (t) => {
+  const dir = await makeTempDir(t);
+  const input = path.join(dir, 'verdict.json');
+  await fs.writeFile(input, JSON.stringify(verdictPayload()), 'utf8');
+  const fetchImpl = createFakeFetch(() => {
+    throw new Error('a usage error must not reach the network');
+  });
+  const captured = io(fetchImpl, { baseDir: dir });
+
+  assert.equal(await main(['apply', '--in', input, '--subject', '5'], captured.options), 2);
+  assert.match(captured.err.join(''), /--kind is required/);
+
+  assert.equal(
+    await main(['apply', '--in', input, '--kind', 'workflow', '--subject', '5'], captured.options),
+    2,
+  );
+  assert.match(captured.err.join(''), /--kind must be one of: issue, pr, ci/);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('apply rejects an empty or whitespace --bot-login as a usage error', async (t) => {
+  const dir = await makeTempDir(t);
+  const input = path.join(dir, 'verdict.json');
+  await fs.writeFile(input, JSON.stringify(verdictPayload()), 'utf8');
+  const fetchImpl = createFakeFetch(() => {
+    throw new Error('a usage error must not reach the network');
+  });
+  const captured = io(fetchImpl, { baseDir: dir });
+
+  assert.equal(
+    await main(['apply', '--in', input, '--kind', 'issue', '--subject', '5', '--bot-login', ''], captured.options),
+    2,
+  );
+  assert.match(captured.err.join(''), /--bot-login must not be empty/);
+
+  assert.equal(
+    await main(['apply', '--in', input, '--kind', 'issue', '--subject', '5', '--bot-login', '   '], captured.options),
+    2,
+  );
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('an issue-triggered verdict cannot reroute into the CI writer via --kind', async (t) => {
+  const dir = await makeTempDir(t);
+  const input = path.join(dir, 'injected.json');
+  await fs.writeFile(input, JSON.stringify(verdictPayload({
+    subject: { kind: 'ci', number: null, runId: 42, workflow: 'injected-token' },
+    state: null,
+  })), 'utf8');
+
+  const fetchImpl = createFakeFetch(() => {
+    throw new Error('a rejected verdict must not reach the network');
+  });
+  const captured = io(fetchImpl, { baseDir: dir });
+  const code = await main(['apply', '--in', input, '--kind', 'issue', '--subject', '42', '--dry-run'], captured.options);
+
+  assert.equal(code, 1);
+  const result = JSON.parse(captured.out.join(''));
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((error) => error.path === 'subject.kind'));
+  assert.equal(fetchImpl.calls.length, 0);
+  assert.equal(captured.out.join('').includes('createIssue'), false);
+});
+
+test('--in larger than 1 MiB exits non-zero with a clear message', async (t) => {
+  const dir = await makeTempDir(t);
+  const file = path.join(dir, 'huge.json');
+  await fs.writeFile(file, Buffer.alloc(1024 * 1024 + 1, 0x20));
+
+  const captured = io(undefined, { baseDir: dir });
+  const code = await main(['validate', '--in', 'huge.json'], captured.options);
+
+  assert.equal(code, 1);
+  assert.match(captured.err.join(''), /larger than 1048576 bytes/);
 });
 
 test('--in and --out stay inside the base directory and refuse symlinks', async (t) => {

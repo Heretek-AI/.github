@@ -14,16 +14,21 @@ const {
   PRIORITY_LABELS,
   STATE_LABELS,
   NEEDS_HUMAN,
+  SUBJECT_KINDS,
 } = require('./verdict');
 const { AREA_LABELS } = require('./pr-checks');
 const { TRIAGE_COMMENT_MARKER, buildTriageComment, isBotAuthor } = require('./markers');
 const { upsertTracker } = require('./tracker');
 
-// The marker comment is found by scanning the whole thread (bounded), not just
-// the first page. A triage comment at position 600 must still be found, or each
-// run posts another copy.
-const COMMENT_SCAN_MAX = 10000;
+// The marker comment is found by scanning the thread newest-to-oldest, but the
+// scan must not cost one request per page of a flooded thread. The scan stops
+// as soon as the bot's own marker appears and is capped at a small page budget.
+// Six pages (600 comments) still cover the S2 guarantee: a marker past position
+// 500 is located, while a thread of thousands of comments cannot inflate the
+// per-apply request count beyond this budget.
 const COMMENTS_PER_PAGE = 100;
+const COMMENT_SCAN_MAX_PAGES = 6;
+const COMMENT_SCAN_MAX = COMMENTS_PER_PAGE * COMMENT_SCAN_MAX_PAGES;
 
 const ALLOWED_LABELS = Object.freeze([
   ...CLASSIFICATION_LABELS,
@@ -71,23 +76,30 @@ function desiredLabelsFor(verdict) {
   return [...labels].filter((label) => ALLOWED_LABELS.includes(label)).sort();
 }
 
-async function applyComment({ client, number, verdict, dryRun, botLogin }) {
-  const body = buildTriageComment(verdict);
-  // Paginate the whole thread (with a hard bound) so a marker comment past the
-  // first 500 entries is still found. Pagination stops early on a short page.
-  const comments = await client.listComments(number, {
-    max: COMMENT_SCAN_MAX,
-    perPage: COMMENTS_PER_PAGE,
-    maxPages: Math.ceil(COMMENT_SCAN_MAX / COMMENTS_PER_PAGE),
-  });
-  const list = Array.isArray(comments) ? comments : [];
-  // Only the bot's own marker counts. An attacker can pre-comment the marker;
-  // without the author check their comment becomes the dedupe key and the PATCH
-  // fails after labels were already written.
-  const existing = list.find((comment) => comment
+// Only the bot's own marker counts. An attacker can pre-comment the marker;
+// without the author check their comment becomes the dedupe key and the PATCH
+// fails after labels were already written.
+function isOwnMarkerComment(comment, botLogin) {
+  return Boolean(comment
     && typeof comment.body === 'string'
     && comment.body.includes(TRIAGE_COMMENT_MARKER)
     && isBotAuthor(comment.user, botLogin));
+}
+
+async function applyComment({ client, number, verdict, dryRun, botLogin }) {
+  const body = buildTriageComment(verdict);
+  // Scan the thread page by page within a fixed request budget, stopping as
+  // soon as the bot's own marker appears. A marker comment past the first 500
+  // entries is still found (the budget covers 600), but a flood cannot turn one
+  // apply into an unbounded series of GETs.
+  const comments = await client.listComments(number, {
+    max: COMMENT_SCAN_MAX,
+    perPage: COMMENTS_PER_PAGE,
+    maxPages: COMMENT_SCAN_MAX_PAGES,
+    stopWhen: (batch) => batch.some((comment) => isOwnMarkerComment(comment, botLogin)),
+  });
+  const list = Array.isArray(comments) ? comments : [];
+  const existing = list.find((comment) => isOwnMarkerComment(comment, botLogin));
 
   if (existing) {
     if (existing.body === body) return 'unchanged';
@@ -182,27 +194,58 @@ async function applyCi(input) {
 }
 
 // The verdict is untrusted review output. It may only describe the subject the
-// apply job was triggered for; otherwise an injected verdict for #42 would edit
-// issue #1. When no expectation is supplied by a caller (unit tests), it
-// defaults to the verdict's own subject so behaviour stays backwards
-// compatible; the CLI always supplies the triggering number.
+// apply job was triggered for, and that expectation comes from the caller, not
+// from the verdict. Both the kind and the number must match: comparing only the
+// number lets an issue-triggered verdict claim `kind: "ci"` with the issue
+// number as `runId` and route into the CI tracker writer (creating arbitrary
+// bot-authored issues). There is no defaulting to the verdict's own subject: a
+// missing or invalid expectation is an error, never a silent skip.
 function checkSubjectBinding(verdict, expectedSubject, repository) {
   const errors = [];
-  if (!expectedSubject) return errors;
+  if (!expectedSubject || typeof expectedSubject !== 'object') {
+    errors.push({
+      path: 'subject.kind',
+      message: 'the triggering subject kind is required',
+    });
+    return errors;
+  }
   if (expectedSubject.repository !== undefined && expectedSubject.repository !== repository) {
     errors.push({
       path: 'subject.repository',
       message: `verdict applies to ${repository}, not ${expectedSubject.repository}`,
     });
   }
-  const expectedNumber = expectedSubject.number;
-  if (!Number.isInteger(expectedNumber) || expectedNumber <= 0) return errors;
-  const actual = verdict.subject.kind === 'ci' ? verdict.subject.runId : verdict.subject.number;
-  if (actual !== expectedNumber) {
+  const expectedKind = expectedSubject.kind;
+  const hasExpectedKind = SUBJECT_KINDS.includes(expectedKind);
+  if (!hasExpectedKind) {
     errors.push({
-      path: verdict.subject.kind === 'ci' ? 'subject.runId' : 'subject.number',
-      message: `does not match the triggering subject ${expectedNumber}`,
+      path: 'subject.kind',
+      message: `the triggering subject kind must be one of: ${SUBJECT_KINDS.join(', ')}`,
     });
+  } else if (verdict.subject.kind !== expectedKind) {
+    errors.push({
+      path: 'subject.kind',
+      message: `verdict targets ${verdict.subject.kind || 'an unknown kind'}, not the triggering ${expectedKind}`,
+    });
+  }
+  const expectedNumber = expectedSubject.number;
+  if (!Number.isInteger(expectedNumber) || expectedNumber <= 0) {
+    errors.push({
+      path: 'subject.number',
+      message: 'the triggering subject number is required',
+    });
+    return errors;
+  }
+  // Do not add a misleading number error when the kind already failed.
+  if (hasExpectedKind && verdict.subject.kind === expectedKind) {
+    const actual = expectedKind === 'ci' ? verdict.subject.runId : verdict.subject.number;
+    const path = expectedKind === 'ci' ? 'subject.runId' : 'subject.number';
+    if (actual !== expectedNumber) {
+      errors.push({
+        path,
+        message: `does not match the triggering subject ${expectedNumber}`,
+      });
+    }
   }
   return errors;
 }
@@ -223,13 +266,7 @@ async function applyVerdict(input) {
     throw new TypeError('client with a repository is required');
   }
   const verdict = validation.verdict;
-  const expectedSubject = options.expectedSubject === undefined || options.expectedSubject === null
-    ? {
-      number: verdict.subject.kind === 'ci' ? verdict.subject.runId : verdict.subject.number,
-      repository: client.repository,
-    }
-    : options.expectedSubject;
-  const bindingErrors = checkSubjectBinding(verdict, expectedSubject, client.repository);
+  const bindingErrors = checkSubjectBinding(verdict, options.expectedSubject, client.repository);
   if (bindingErrors.length > 0) {
     return {
       ok: false,
@@ -238,12 +275,13 @@ async function applyVerdict(input) {
       errors: bindingErrors,
     };
   }
+  const botLogin = typeof options.botLogin === 'string' ? options.botLogin.trim() : '';
   const opts = {
     client,
     verdict,
     dryRun: options.dryRun === true,
     now: options.now === undefined ? new Date() : options.now,
-    botLogin: typeof options.botLogin === 'string' && options.botLogin !== '' ? options.botLogin : undefined,
+    botLogin: botLogin === '' ? undefined : botLogin,
   };
   if (verdict.subject.kind === 'ci') {
     return applyCi(opts);
@@ -255,6 +293,7 @@ module.exports = {
   ALLOWED_LABELS,
   REMOVABLE_LABELS,
   COMMENT_SCAN_MAX,
+  COMMENT_SCAN_MAX_PAGES,
   desiredLabelsFor,
   checkSubjectBinding,
   applyVerdict,

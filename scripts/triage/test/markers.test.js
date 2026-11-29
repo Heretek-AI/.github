@@ -9,6 +9,7 @@ const {
   MAX_TRACKER_CHARS,
   isValidWorkflow,
   trackerMarker,
+  isBotAuthor,
   neutralize,
   buildTriageComment,
   buildTrackerBody,
@@ -75,6 +76,36 @@ test('neutralize escapes markdown headings, links and images', () => {
   const html = neutralize('<img src="https://evil.example/pixel.png">', 500);
   assert.ok(!html.includes('<img'));
   assert.ok(html.includes('&lt;img'));
+});
+
+test('neutralize escapes setext heading underlines', () => {
+  for (const underline of ['===', '---', '=======', '-----']) {
+    const neutralized = neutralize(`Heading\n${underline}`, 500);
+    assert.ok(!/(^|\n)[-=]+\s*$/.test(neutralized), `${underline} must not stay a setext underline`);
+    assert.ok(neutralized.includes(`\\${underline[0]}`), `${underline} must be escaped`);
+  }
+});
+
+test('buildTriageComment cannot render a setext heading from the summary', () => {
+  const body = buildTriageComment({
+    ...VERDICT,
+    summary: 'Looks routine\n=========================',
+  });
+  assert.ok(!/\n=+\s*(\n|$)/.test(body), 'summary must not become a setext heading');
+  assert.ok(body.includes('\n\\='));
+});
+
+test('isBotAuthor needs the Bot type and, when pinned, the exact login', () => {
+  assert.equal(isBotAuthor({ login: 'triage-bot', type: 'Bot' }, 'triage-bot'), true);
+  assert.equal(isBotAuthor({ login: 'triage-bot', type: 'Bot' }, undefined), true);
+  // A login match without GitHub's Bot flag is not enough.
+  assert.equal(isBotAuthor({ login: 'triage-bot', type: 'User' }, 'triage-bot'), false);
+  assert.equal(isBotAuthor({ login: 'triage-bot' }, 'triage-bot'), false);
+  // Without a pin, only the Bot flag counts.
+  assert.equal(isBotAuthor({ login: 'triage-bot', type: 'User' }, undefined), false);
+  assert.equal(isBotAuthor({ login: 'triage-bot', type: 'User' }, ''), false);
+  assert.equal(isBotAuthor({ login: 'other-bot', type: 'Bot' }, 'triage-bot'), false);
+  assert.equal(isBotAuthor({ login: '', type: 'Bot' }, 'triage-bot'), false);
 });
 
 test('buildTriageComment is deterministic and marker-first', () => {

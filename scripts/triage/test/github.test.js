@@ -104,6 +104,31 @@ test('pagination stops at max and advances pages', async () => {
   assert.deepEqual(fetchImpl.calls.map((call) => call.query.page), ['1', '2']);
 });
 
+test('pagination stops as soon as stopWhen matches', async () => {
+  const fetchImpl = createFakeFetch((call) => {
+    if (call.query.page === '1') return [{ id: 1 }, { id: 2 }];
+    return [{ id: 3 }, { id: 4 }];
+  });
+  const client = createClient({ repository: REPO, token: 't', fetchImpl });
+  const items = await client.listComments(3, {
+    perPage: 2,
+    max: 100,
+    maxPages: 10,
+    stopWhen: (batch) => batch.some((item) => item.id === 2),
+  });
+
+  assert.deepEqual(items.map((item) => item.id), [1, 2]);
+  assert.deepEqual(fetchImpl.calls.map((call) => call.query.page), ['1']);
+});
+
+test('the client token is not enumerable', () => {
+  const client = createClient({ repository: REPO, token: 'super-secret', fetchImpl: async () => {} });
+  assert.equal(client.token, 'super-secret');
+  assert.ok(!Object.keys(client).includes('token'));
+  assert.ok(!JSON.stringify(client).includes('super-secret'));
+  assert.ok(!({ ...client }).token);
+});
+
 test('updateIssueBody sends only a body patch', async () => {
   const fetchImpl = createFakeFetch(() => ({ number: 5, body: 'new' }));
   const client = createClient({ repository: REPO, token: 't', fetchImpl });

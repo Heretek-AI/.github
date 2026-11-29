@@ -98,6 +98,33 @@ function createFakeClient(options) {
   let nextCommentId = 9000;
   let nextIssueNumber = opts.nextIssueNumber || 7001;
 
+  // Faithful stand-in for the real client's `paginate`: per_page/page/max and
+  // maxPages are honoured, so a caller that asks for the wrong window sees the
+  // same truncated result the REST API would return. `onPage` lets a method
+  // record one call per HTTP page.
+  function paginateFixture(source, options, onPage) {
+    const list = Array.isArray(source) ? source : [];
+    const value = options || {};
+    const perPage = Number.isInteger(value.perPage) && value.perPage > 0 ? Math.min(value.perPage, 100) : 100;
+    const max = Number.isInteger(value.max) && value.max > 0 ? value.max : list.length;
+    const maxPages = Number.isInteger(value.maxPages) && value.maxPages > 0 ? value.maxPages : 10;
+    const startPage = Number.isInteger(value.page) && value.page > 0 ? value.page : 1;
+    const stopWhen = typeof value.stopWhen === 'function' ? value.stopWhen : null;
+    const items = [];
+    let page = startPage;
+    let pages = 0;
+    while (items.length < max && pages < maxPages) {
+      const batch = list.slice((page - 1) * perPage, page * perPage);
+      if (onPage) onPage(page, batch);
+      items.push(...batch);
+      pages += 1;
+      if (stopWhen && stopWhen(items)) break;
+      if (batch.length < perPage) break;
+      page += 1;
+    }
+    return items.slice(0, max);
+  }
+
   function record(method, args) {
     calls.push({ method, args });
     if (FORBIDDEN_METHODS.includes(method)) forbiddenCalls.push({ method, args });
@@ -130,19 +157,23 @@ function createFakeClient(options) {
     issues,
     async getIssue(number) {
       record('getIssue', [number]);
-      return cloneIssue(getIssueRecord(number));
+      const copy = cloneIssue(getIssueRecord(number));
+      // The REST payload reports the comment count on the issue itself; collect
+      // uses it to address the last page instead of an oldest-first prefix.
+      if (!Number.isInteger(copy.comments)) {
+        copy.comments = (comments.get(Number(number)) || []).length;
+      }
+      return copy;
     },
     async listComments(number, commentOptions) {
-      record('listComments', [number, commentOptions]);
       const list = comments.get(Number(number)) || [];
-      const options = commentOptions || {};
-      // Model the REST endpoint's bounded window only when the caller opts in:
-      // collect's fixture assumes the full fixture list is returned.
-      const max = opts.enforceListCommentsMax === true
-        && Number.isInteger(options.max) && options.max > 0
-        ? options.max
-        : list.length;
-      return list.slice(0, max).map((comment) => ({ ...comment, user: { ...comment.user } }));
+      const copy = (comment) => ({ ...comment, user: { ...comment.user } });
+      // One recorded call per page models one HTTP request, so a test can assert
+      // the scan stayed inside its page budget.
+      const collected = paginateFixture(list, commentOptions, (page) => {
+        record('listComments', [number, { ...(commentOptions || {}), page }]);
+      });
+      return collected.map(copy);
     },
     async createComment(number, body) {
       record('createComment', [number, body]);
@@ -218,8 +249,13 @@ function createFakeClient(options) {
       return list.slice(0, max);
     },
     async getIssueTimeline(number, timelineOptions) {
-      record('getIssueTimeline', [number, timelineOptions]);
-      return (timelines.get(Number(number)) || []).map((event) => ({ ...event }));
+      const events = timelines.get(Number(number)) || [];
+      // Like the real client, page through the ascending timeline. A caller
+      // that asks for only a prefix gets only that prefix.
+      const collected = paginateFixture(events, timelineOptions, (page) => {
+        record('getIssueTimeline', [number, { ...(timelineOptions || {}), page }]);
+      });
+      return collected.map((event) => ({ ...event }));
     },
     async searchIssues(query, searchOptions) {
       record('searchIssues', [query, searchOptions]);
