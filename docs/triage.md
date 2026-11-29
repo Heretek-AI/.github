@@ -117,7 +117,9 @@ Notes:
   checks anything out. No verdict is produced and the `pr` check is
   red-but-empty; a verdict appears only when triage runs from a trusted
   same-repository context, such as a branch in the base repository. This is
-  deliberate, not a missing configuration.
+  deliberate, not a missing configuration. Because the check is red by design
+  for forks, never add `Triage pull request` to the repository's required
+  status checks: that would block every fork pull request.
 - `issues` listens to `edited` as well as `opened` and `reopened`: an edit or a
   reopen is how a reporter supplies a reproduction after an issue was labelled
   `needs repro` without maintainer involvement, and the daily sweep ships no
@@ -248,11 +250,23 @@ Code action's Anthropic environment:
 | `secrets.LLM_API_KEY` | `ANTHROPIC_AUTH_TOKEN` and the action's `anthropic_api_key` input |
 
 - The selected profile must expose an **Anthropic-compatible** endpoint and an
-  Anthropic-compatible model name. The default LLM profile declares
-  `protocol: openai`; `claude-code-action` speaks the Anthropic Messages API, so
-  a profile that only speaks OpenAI's protocol will fail.
-- Switch profiles with `bash scripts/set-llm-profile.sh <profile>`; never
-  hardcode a base URL or model id in a workflow.
+  Anthropic-compatible model name. `claude-code-action` speaks the Anthropic
+  Messages API, so a profile that only speaks OpenAI's protocol will fail.
+- **No shipped profile is Anthropic-compatible.** Every profile in
+  `llm-profiles.json` declares `protocol: openai`, so selecting one by name
+  with `bash scripts/set-llm-profile.sh <profile>` cannot satisfy this
+  requirement. Either register a new profile in `llm-profiles.json` with
+  `protocol: anthropic`, or declare the endpoint directly:
+
+  ```bash
+  bash scripts/set-llm-profile.sh --provider <provider> --base-url <url> \
+    --model <id> --protocol anthropic
+  ```
+
+  The script requires `--provider`, `--base-url` and `--model` for a custom
+  profile; `--protocol anthropic` sets `LLM_PROTOCOL` and the legacy
+  `OCR_LLM_USE_ANTHROPIC` mirror. Never hardcode a base URL or model id in a
+  workflow.
 - `LLM_API_KEY` must be scoped to **public repositories**. Reusable-workflow
   secrets are available to any caller inside the organization, so scoping the
   secret is what keeps a private repository from reaching the endpoint.
@@ -261,7 +275,7 @@ Code action's Anthropic environment:
 
 **This caller does not propagate automatically.** `scripts/sync-fleet.sh` seeds
 only `hygiene.yml` (from `templates/workflows/hygiene.yml`) and `ocr.yml` (from
-`templates/workflows/ocr-review.yml`), then bumps reusable-workflow pins. It
+`templates/workflows/ocr.yml`), then bumps reusable-workflow pins. It
 does not copy `templates/workflows/triage.yml`. Installing triage in a
 repository is a deliberate, manual change.
 
@@ -272,18 +286,36 @@ To install in a repository:
 2. Create the labels in the target repository:
    `bash scripts/sync-labels.sh --update <owner/name>`.
 3. In the target repository, add `.github/workflows/triage.yml` by copying
-   `templates/workflows/triage.yml`. Replace the placeholder `uses:` pin with
-   the full 40-hex commit SHA from step 1 — never a branch, never a tag.
+   `templates/workflows/triage.yml`. Replace **all five** `uses:` pins (issue,
+   pull request, CI, slash command and sweep jobs) with the full 40-hex commit
+   SHA from step 1 — never a branch, never a tag. The `uses:` value shipped in
+   the template (`@6b6b43c…`, commented `# main`) is a pre-merge `main` commit
+   that does **not** contain `.github/workflows/triage.yml` or `scripts/triage/`,
+   so a caller left on it cannot resolve this workflow. If you commit the caller
+   before the merge SHA exists, use the obvious all-zero placeholder
+   (`@0000000000000000000000000000000000000000`) that `templates/workflows/ocr.yml`
+   uses, so the unresolved pin is self-evident.
 4. Check the LLM settings are reachable from that repository: the organization
-   `LLM_BASE_URL` and `LLM_MODEL` variables, an Anthropic-compatible profile,
-   and `LLM_API_KEY` scoped so the repository can read it.
-5. Check the repository's **Settings → Actions → General → Workflow
-   permissions** allow read and write. The `apply` job requests
-   `issues: write` and `pull-requests: write`; a repository restricted to a
-   read-only `GITHUB_TOKEN` will collect and review but fail to apply.
+   `LLM_BASE_URL` and `LLM_MODEL` variables, an Anthropic-compatible profile
+   (none ships by default — see [LLM configuration](#llm-configuration)), and
+   `LLM_API_KEY` scoped so the repository can read it.
+5. Leave the repository's **Settings → Actions → General → Workflow
+   permissions** at the organization default (`read`); do not widen it. `apply`
+   receives `issues: write` and `pull-requests: write` from its own job-level
+   `permissions:` block in `.github/workflows/triage.yml`, not from the
+   repository default, and `docs/organization-governance.md` records that
+   workflows get a read-only `GITHUB_TOKEN` unless a job elevates it. If writes
+   fail, investigate the organization Actions policy or the job's
+   `permissions:` block — do **not** set the repository default to read and
+   write. Widening it silently grants write to every workflow in that
+   repository that does not declare `permissions:`, and repository-level
+   settings are not covered by the organization audit.
 6. Open a pull request that adds the caller and review it like any other
    workflow change: the triggers include `pull_request_target` and
    `workflow_run`, which is why the reusable workflow never checks out PR code.
+   Do **not** add the `Triage pull request` check to required status checks:
+   it is red by design for fork pull requests (the action declines to run), so
+   requiring it would block every fork PR.
 7. After merge, prove it end to end: comment `/triage` on a test issue as a
    maintainer (or file and edit a test issue), then confirm exactly one marker
    comment, the expected labels, and no writes outside labels/comment/tracker.
@@ -302,8 +334,9 @@ To install in a repository:
 2. In `Heretek-AI/mo-vidia`, branch and add `.github/workflows/triage.yml` from
    `templates/workflows/triage.yml`, pinning `uses:` to the `Heretek-AI/.github`
    commit SHA that ships triage.
-3. Confirm the repository can read `LLM_API_KEY` under its scoping and that the
-   organization LLM profile is Anthropic-compatible.
+3. Confirm the repository can read `LLM_API_KEY` under its scoping and that an
+   Anthropic-compatible profile is configured (see
+   [LLM configuration](#llm-configuration); none ships by default).
 4. Merge the caller pull request.
 5. Exercise each route: file a test issue (`issues`), comment `/triage` on it
    (the slash command is the cheapest repeatable check), open a trivial pull
