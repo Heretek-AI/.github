@@ -152,12 +152,24 @@ function validateSubject(subject, errors) {
     }
   }
 
+  // Each subject kind has one identity namespace. Irrelevant fields may be
+  // omitted (and normalise to null), but any non-null value is ambiguous and
+  // must be rejected before apply can route the verdict to a client operation.
   if (kind === 'issue' || kind === 'pr') {
+    if (subject.runId !== null && subject.runId !== undefined) {
+      errors.push({ path: 'subject.runId', message: `must be null when subject.kind is ${kind}` });
+    }
+    if (subject.workflow !== null && subject.workflow !== undefined) {
+      errors.push({ path: 'subject.workflow', message: `must be null when subject.kind is ${kind}` });
+    }
     if (number === null) {
       errors.push({ path: 'subject.number', message: `is required when subject.kind is ${kind}` });
     }
   }
   if (kind === 'ci') {
+    if (subject.number !== null && subject.number !== undefined) {
+      errors.push({ path: 'subject.number', message: 'must be null when subject.kind is ci' });
+    }
     if (runId === null) {
       errors.push({ path: 'subject.runId', message: 'is required when subject.kind is ci' });
     }

@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { validateVerdict, assertValidVerdict, VerdictError } = require('../verdict');
+const { applyVerdict } = require('../apply');
+const { createFakeClient } = require('./helpers/fake-client');
 
 function validVerdict(overrides) {
   return {
@@ -23,6 +25,40 @@ function validVerdict(overrides) {
 
 function errorPaths(result) {
   return result.errors.map((error) => error.path);
+}
+
+async function assertSubjectFieldRejectedBeforeClientCalls(subject, field, expectedSubject) {
+  const input = validVerdict({ subject });
+  const expectedError = {
+    path: `subject.${field}`,
+    message: `must be null when subject.kind is ${subject.kind}`,
+  };
+  const result = validateVerdict(input);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.errors, [expectedError]);
+
+  assert.throws(
+    () => assertValidVerdict(input),
+    (error) => {
+      assert.ok(error instanceof VerdictError);
+      assert.deepEqual(error.errors, [expectedError]);
+      return true;
+    },
+  );
+
+  const client = createFakeClient({
+    issues: expectedSubject.kind === 'ci' ? [] : [{ number: expectedSubject.number }],
+    searchResults: [],
+  });
+  const applied = await applyVerdict({
+    verdict: input,
+    client,
+    expectedSubject: { ...expectedSubject, repository: 'own/repo' },
+  });
+  assert.equal(applied.ok, false);
+  assert.equal(applied.applied, false);
+  assert.deepEqual(applied.errors, [expectedError]);
+  assert.equal(client.calls.length, 0, 'schema rejection must happen before any client call');
 }
 
 test('a valid verdict passes and is normalised', () => {
@@ -132,6 +168,68 @@ test('subject cross-field rules', () => {
   assert.equal(validateVerdict(validVerdict({
     subject: { kind: 'pr', number: -2 },
   })).ok, false);
+});
+
+test('issue subjects reject a non-null runId before any client call', async () => {
+  await assertSubjectFieldRejectedBeforeClientCalls(
+    { kind: 'issue', number: 7, runId: 999, workflow: null },
+    'runId',
+    { kind: 'issue', number: 7 },
+  );
+});
+
+test('issue subjects reject a non-null workflow before any client call', async () => {
+  await assertSubjectFieldRejectedBeforeClientCalls(
+    { kind: 'issue', number: 7, runId: null, workflow: 'other.yml' },
+    'workflow',
+    { kind: 'issue', number: 7 },
+  );
+});
+
+test('PR subjects reject non-null runId and workflow fields before any client call', async () => {
+  for (const subject of [
+    { kind: 'pr', number: 8, runId: 999, workflow: null },
+    { kind: 'pr', number: 8, runId: null, workflow: 'other.yml' },
+  ]) {
+    const field = subject.runId === null ? 'workflow' : 'runId';
+    await assertSubjectFieldRejectedBeforeClientCalls(subject, field, { kind: 'pr', number: 8 });
+  }
+});
+
+test('CI subjects reject a non-null number before any client call', async () => {
+  await assertSubjectFieldRejectedBeforeClientCalls(
+    { kind: 'ci', number: 999, runId: 777, workflow: 'ci.yml' },
+    'number',
+    { kind: 'ci', number: 777 },
+  );
+});
+
+test('canonical issue, PR and CI subjects pass and normalise missing irrelevant fields to null', () => {
+  const cases = [
+    [{ kind: 'issue', number: 7 }, { kind: 'issue', number: 7, runId: null, workflow: null }],
+    [{ kind: 'pr', number: 8 }, { kind: 'pr', number: 8, runId: null, workflow: null }],
+    [
+      { kind: 'ci', runId: 777, workflow: 'ci.yml' },
+      { kind: 'ci', number: null, runId: 777, workflow: 'ci.yml' },
+    ],
+  ];
+  for (const [subject, expected] of cases) {
+    const result = validateVerdict(validVerdict({ subject }));
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.verdict.subject, expected);
+  }
+});
+
+test('canonical subjects with explicitly null irrelevant fields still pass', () => {
+  for (const subject of [
+    { kind: 'issue', number: 7, runId: null, workflow: null },
+    { kind: 'pr', number: 8, runId: null, workflow: null },
+    { kind: 'ci', number: null, runId: 777, workflow: 'ci.yml' },
+  ]) {
+    const result = validateVerdict(validVerdict({ subject }));
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.verdict.subject, subject);
+  }
 });
 
 test('non-object input is rejected', () => {
