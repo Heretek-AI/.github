@@ -36,19 +36,45 @@ function trackerMarker(workflow) {
   return `${TRACKER_MARKER_PREFIX}${workflow}${TRACKER_MARKER_SUFFIX}`;
 }
 
-// Escape markdown/HTML and neutralise @mentions so untrusted text cannot
-// inject markup, a second marker, or a notification.
+// Escape markdown/HTML, strip bidi and zero-width controls, and neutralise
+// @mentions so untrusted text cannot inject markup, a second marker, a
+// heading, a link, a remote image (tracking pixel) or a notification.
+const INVISIBLE_PATTERN = /[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/g;
+const MARKDOWN_PATTERN = /([\\`*_{}\[\]()#!|~])/g;
+
 function neutralize(text, maxLen) {
   let value = String(text === null || text === undefined ? '' : text);
   value = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+  // Bidi overrides can visually reorder a comment; zero-width characters can
+  // hide or split tokens. Neither has a legitimate place in evidence text.
+  value = value.replace(INVISIBLE_PATTERN, '');
   value = value.replace(/&/g, '&amp;');
   value = value.replace(/</g, '&lt;');
   value = value.replace(/>/g, '&gt;');
+  // Break @mentions with a zero-width space (inserted after stripping so the
+  // insertion survives).
   value = value.replace(/@/g, '@\u200B');
+  // Escape markdown so a reason cannot become a heading, link, image or code.
+  value = value.replace(MARKDOWN_PATTERN, '\\$1');
   if (Number.isInteger(maxLen) && maxLen > 0 && value.length > maxLen) {
     value = `${value.slice(0, maxLen)}…`;
   }
   return value;
+}
+
+// A marker comment or tracker issue only counts when the bot authored it.
+// Callers pinned to a login (from the workflow) must match it exactly; callers
+// without a pinned login only trust GitHub's `type: "Bot"` account flag. A
+// regular user can set neither, so a pre-existing attacker comment/issue can
+// never hijack dedupe.
+function isBotAuthor(user, botLogin) {
+  if (!user || typeof user !== 'object') return false;
+  const login = typeof user.login === 'string' ? user.login : '';
+  if (login === '') return false;
+  if (typeof botLogin === 'string' && botLogin !== '') {
+    return login === botLogin && (user.type === undefined || user.type === 'Bot');
+  }
+  return user.type === 'Bot';
 }
 
 function formatConfidence(confidence) {
@@ -146,6 +172,7 @@ module.exports = {
   isValidWorkflow,
   assertWorkflow,
   trackerMarker,
+  isBotAuthor,
   neutralize,
   buildTriageComment,
   buildTrackerBody,

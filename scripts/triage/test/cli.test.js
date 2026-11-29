@@ -22,6 +22,7 @@ function io(fetchImpl, overrides) {
       env: ENV,
       fetchImpl,
       now: NOW,
+      baseDir: os.tmpdir(),
       stdout: (text) => out.push(text),
       stderr: (text) => err.push(text),
       ...(overrides || {}),
@@ -106,10 +107,14 @@ test('validate exits 1 on an invalid verdict', async (t) => {
   assert.match(captured.err.join(''), /confidence/);
 });
 
-test('validate exits 1 on an unreadable or unparseable file', async () => {
-  const captured = io(undefined);
-  assert.equal(await main(['validate', '--in', '/nonexistent/verdict.json'], captured.options), 1);
-  assert.equal(await main(['validate', '--in', '/nonexistent/verdict.json'], captured.options), 1);
+test('validate exits 1 on an unreadable or unparseable file', async (t) => {
+  const dir = await makeTempDir(t);
+  const captured = io(undefined, { baseDir: dir });
+  assert.equal(await main(['validate', '--in', 'missing.json'], captured.options), 1);
+  assert.match(captured.err.join(''), /cannot read/);
+  await fs.writeFile(path.join(dir, 'bad.json'), '{not json', 'utf8');
+  assert.equal(await main(['validate', '--in', 'bad.json'], captured.options), 1);
+  assert.match(captured.err.join(''), /cannot parse/);
 });
 
 test('collect writes a bounded evidence.json for the given run', async (t) => {
@@ -163,7 +168,7 @@ test('apply --dry-run makes no write requests', async (t) => {
   });
 
   const captured = io(fetchImpl);
-  const code = await main(['apply', '--in', input, '--dry-run'], captured.options);
+  const code = await main(['apply', '--in', input, '--subject', '5', '--dry-run'], captured.options);
 
   assert.equal(code, 0);
   const methods = fetchImpl.calls.map((call) => call.method);
@@ -186,4 +191,68 @@ test('collect rejects a non-numeric run id with exit code 2', async () => {
   const code = await main(['collect', '--mode', 'ci', '--out', '/tmp/x', '--run-id', '12abc'], captured.options);
   assert.equal(code, 2);
   assert.match(captured.err.join(''), /--run-id must be a positive integer/);
+});
+
+test('collect --mode issue without --run-id is a usage error (exit 2)', async (t) => {
+  const dir = await makeTempDir(t);
+  const fetchImpl = createFakeFetch(() => {
+    throw new Error('network must not be used for a usage error');
+  });
+  const captured = io(fetchImpl, { baseDir: dir });
+  const code = await main(['collect', '--mode', 'issue', '--out', dir], captured.options);
+
+  assert.equal(code, 2);
+  assert.match(captured.err.join(''), /--run-id is required for --mode issue/);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('apply refuses a verdict for a different subject before any request', async (t) => {
+  const dir = await makeTempDir(t);
+  const input = path.join(dir, 'injected.json');
+  await fs.writeFile(input, JSON.stringify(verdictPayload({
+    subject: { kind: 'issue', number: 42, runId: null, workflow: null },
+  })), 'utf8');
+
+  const fetchImpl = createFakeFetch(() => {
+    throw new Error('a rejected verdict must not reach the network');
+  });
+  const captured = io(fetchImpl, { baseDir: dir });
+  const code = await main(['apply', '--in', input, '--subject', '1', '--dry-run'], captured.options);
+
+  assert.equal(code, 1);
+  const result = JSON.parse(captured.out.join(''));
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((error) => error.path === 'subject.number'));
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('--in and --out stay inside the base directory and refuse symlinks', async (t) => {
+  const base = await makeTempDir(t);
+  const outside = await makeTempDir(t);
+  await fs.writeFile(path.join(base, 'ok.json'), JSON.stringify(verdictPayload()), 'utf8');
+  await fs.writeFile(path.join(outside, 'secret.json'), JSON.stringify(verdictPayload()), 'utf8');
+
+  const captured = io(undefined, { baseDir: base });
+
+  // Absolute path outside the base.
+  assert.equal(await main(['validate', '--in', path.join(outside, 'secret.json')], captured.options), 2);
+  // `..` traversal outside the base.
+  assert.equal(
+    await main(['validate', '--in', `../${path.basename(outside)}/secret.json`], captured.options),
+    2,
+  );
+
+  // A symlink inside the base that points outside it.
+  await fs.symlink(path.join(outside, 'secret.json'), path.join(base, 'link.json'));
+  assert.equal(await main(['validate', '--in', 'link.json'], captured.options), 2);
+
+  // A symlinked output directory.
+  await fs.symlink(outside, path.join(base, 'linkdir'));
+  assert.equal(await main(['validate', '--in', 'ok.json', '--out', 'linkdir/out.json'], captured.options), 2);
+
+  // The contained happy path still works.
+  assert.equal(await main(['validate', '--in', 'ok.json', '--out', 'out.json'], captured.options), 0);
+  const written = JSON.parse(await fs.readFile(path.join(base, 'out.json'), 'utf8'));
+  assert.equal(written.schemaVersion, 1);
+  assert.match(captured.err.join(''), /must stay inside|must not traverse a symlink/);
 });

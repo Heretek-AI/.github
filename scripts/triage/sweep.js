@@ -27,6 +27,12 @@ function createdAtTime(issue) {
   return Number.isFinite(time) ? time : Number.MAX_SAFE_INTEGER;
 }
 
+function oldestFirst(left, right) {
+  const delta = createdAtTime(left) - createdAtTime(right);
+  if (delta !== 0) return delta;
+  return (left.number || 0) - (right.number || 0);
+}
+
 function isSweepCandidate(issue) {
   if (!issue || typeof issue !== 'object') return false;
   if (issue.pull_request) return false;
@@ -36,18 +42,21 @@ function isSweepCandidate(issue) {
 }
 
 // At most maxItems (hard-capped at 25), oldest-first, tie-broken by number.
+//
+// The demotion pass gets its own share of the budget: needs-repro candidates
+// are selected first, then needs-triage fills the remainder. Choosing purely by
+// age across both states lets a backlog of older needs-triage issues starve
+// every needs-repro demotion forever.
 function selectSweepItems(issues, maxItems) {
   const limit = clampMaxItems(maxItems, MAX_SWEEP_ITEMS);
   if (!Array.isArray(issues)) return [];
-  return issues
-    .filter(isSweepCandidate)
-    .slice()
-    .sort((left, right) => {
-      const delta = createdAtTime(left) - createdAtTime(right);
-      if (delta !== 0) return delta;
-      return (left.number || 0) - (right.number || 0);
-    })
-    .slice(0, limit);
+  const candidates = issues.filter(isSweepCandidate).slice().sort(oldestFirst);
+  const isRepro = (issue) => labelNames(issue.labels).includes('needs repro');
+  const repro = candidates.filter(isRepro).slice(0, limit);
+  const triage = candidates
+    .filter((issue) => !isRepro(issue))
+    .slice(0, Math.max(0, limit - repro.length));
+  return [...repro, ...triage].sort(oldestFirst).slice(0, limit);
 }
 
 // Most recent labeled/unlabeled event for `needs repro`. Returns an ISO string

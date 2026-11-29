@@ -76,6 +76,32 @@ test('ageInDays is exact enough for the 14-day boundary', () => {
   assert.equal(ageInDays('not-a-date', NOW), null);
 });
 
+test('a demotion pass is not starved by a larger needs-triage backlog', async () => {
+  const issues = [];
+  const timeline = {};
+  for (let index = 0; index < 30; index += 1) {
+    issues.push(issue(100 + index, `2025-01-${String(index + 1).padStart(2, '0')}T00:00:00Z`, ['needs triage']));
+  }
+  for (let index = 0; index < 10; index += 1) {
+    const number = 500 + index;
+    issues.push(issue(number, `2025-02-${String(index + 1).padStart(2, '0')}T00:00:00Z`, ['needs repro']));
+    timeline[number] = [{
+      event: 'labeled',
+      label: { name: 'needs repro' },
+      created_at: '2026-10-01T00:00:00Z',
+    }];
+  }
+
+  const client = createFakeClient({ issues, timeline });
+  const result = await runSweep({ client, maxItems: 25, now: NOW });
+
+  assert.equal(result.inspected, 25);
+  assert.equal(result.demoted, 10);
+  assert.ok(result.demoted > 0, 'older needs-triage issues must not starve demotion');
+  assert.equal(client.labelNames(500).includes('needs triage'), true);
+  assert.equal(client.labelNames(500).includes('needs repro'), false);
+});
+
 test('sweep demotes needs repro older than 14 days to needs triage', async () => {
   const client = createFakeClient({
     issues: [

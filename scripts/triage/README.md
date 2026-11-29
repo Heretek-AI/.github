@@ -12,13 +12,27 @@ command needs a Node whose test runner expands globs (Node 22+).
 ```
 node scripts/triage/cli.js collect --mode <issue|pr|ci|sweep> --out <dir> [--run-id N] [--max-items N]
 node scripts/triage/cli.js validate --in <verdict.json> [--out <validated.json>]
-node scripts/triage/cli.js apply --in <validated.json> [--dry-run]
+node scripts/triage/cli.js apply --in <validated.json> --subject <N> [--bot-login <login>] [--dry-run]
 node scripts/triage/cli.js prlabels --pr <N> --base <ref> [--dry-run]
 node scripts/triage/cli.js sweep --max-items <N> [--dry-run]
 ```
 
 For `--mode issue` and `--mode pr`, `--run-id` is the issue or pull request
-number. For `--mode ci` it is the workflow run id, and only that run is read.
+number and is required. For `--mode ci` it is the workflow run id and is
+required. `--mode sweep` does not need it.
+
+For `apply`, `--subject` is the triggering issue/PR number (or the workflow run
+id for a `ci` verdict) and must match `verdict.subject.number` / `runId`. The
+repository comes from `GITHUB_REPOSITORY`; a verdict cannot retarget a different
+issue or repository. `--bot-login` pins the account whose marker comment and
+tracker issue are trusted (`TRIAGE_BOT_LOGIN` is the environment fallback).
+
+## Paths
+
+`--in` and `--out` are resolved against a fixed base directory (the working
+directory, or `TRIAGE_BASE_DIR`). Absolute paths, `..`, and symlinks that leave
+that directory are rejected with exit code 2. `collect` only ever writes
+`<out>/evidence.json`.
 
 ## Environment
 
@@ -26,7 +40,9 @@ number. For `--mode ci` it is the workflow run id, and only that run is read.
 | --- | --- | --- |
 | `GITHUB_TOKEN` | collect, apply, prlabels, sweep | Token with the workflow's job permissions |
 | `GITHUB_REPOSITORY` | collect, apply, prlabels, sweep | `owner/name`; the only repository ever addressed |
-| `GITHUB_API_URL` | all network commands | Optional API base override (tests, GHE) |
+| `GITHUB_API_URL` | all network commands | Optional API base override (GHE, tests); must be HTTPS |
+| `TRIAGE_BOT_LOGIN` | apply | Optional pinned login trusted for marker ownership |
+| `TRIAGE_BASE_DIR` | validate, apply, collect | Optional base directory for `--in`/`--out` containment |
 
 ## Exit codes
 
@@ -43,17 +59,34 @@ comment, and create or update one rolling tracker issue. It never closes an
 issue or pull request, never merges, never marks a draft ready, and never writes
 files. `needs-human` is one-way: automation may add it (`suspectedInjection:
 true` also adds it) and never removes it. Classification labels are additive;
-only state (`needs triage`, `needs repro`), priority (`priority/p0`-`p3`) and
-`area/*` labels are reconciled.
+state (`needs triage`, `needs repro`), priority (`priority/p0`-`p3`) and `area/*`
+labels are reconciled.
+
+A **null `state` or `priority` means "no opinion"**: triage neither adds nor
+removes those labels, so a verdict without an opinion cannot silently de-queue
+an issue. An empty `areas` array is still an opinion (no area labels), so
+`area/*` labels are reconciled normally.
 
 Labels are an explicit in-repo constant (`ALLOWED_LABELS`); the allowed set is
 never discovered from the API.
 
-## Markers
+## Markers and idempotency
 
-- `<!-- teamwork:triage -->` - one rolling triage comment per subject.
+- `<!-- teamwork:triage -->` - one rolling triage comment per subject. The
+  whole comment thread is scanned (bounded) so a marker past the first page is
+  still found.
 - `<!-- teamwork:ci-tracker:<workflow> -->` - one rolling tracker issue per
-  repository per workflow.
+  repository per workflow. The fallback scan is newest-first and bounded, so a
+  recently updated tracker is found even when the repository has hundreds of
+  older issues.
+
+Markers only count when the **bot authored** the comment/issue: the pinned
+`--bot-login` login must match, or, without a pin, GitHub must report
+`user.type === "Bot"`. A user who pre-comments the marker cannot hijack dedupe.
+
+Evidence text is neutralised before it is rendered: HTML is escaped, `@`
+mentions are broken, Unicode bidi and zero-width characters are stripped, and
+markdown heading/link/image syntax is escaped.
 
 ## Modules
 

@@ -48,6 +48,35 @@ test('neutralize escapes HTML and mentions', () => {
   assert.ok(value.includes('@\u200Boctocat'));
 });
 
+test('neutralize strips bidi and zero-width characters', () => {
+  const value = neutralize('ok\u061C\u200E\u202Eevil\u200B\u200C\u2066\u2069\uFEFFend', 500);
+  for (const char of ['\u061C', '\u200E', '\u202E', '\u200B', '\u200C', '\u2066', '\u2069', '\uFEFF']) {
+    assert.ok(!value.includes(char), `${JSON.stringify(char)} must be removed`);
+  }
+  assert.ok(value.includes('evil'));
+});
+
+test('neutralize escapes markdown headings, links and images', () => {
+  for (const value of ['# heading', '## heading', '- # nested heading']) {
+    const neutralized = neutralize(value, 500);
+    assert.ok(!/(^|\n|-\s+)#/.test(neutralized), `${value} must not render a heading`);
+    assert.ok(neutralized.includes('\\#'));
+  }
+
+  const link = neutralize('[click](https://evil.example/pixel)', 500);
+  assert.ok(!link.includes(']('));
+  assert.ok(link.includes('\\['));
+  assert.ok(link.includes('\\]'));
+
+  const image = neutralize('![x](https://evil.example/pixel.png)', 500);
+  assert.ok(!image.includes('!['));
+  assert.ok(!image.includes(']('));
+
+  const html = neutralize('<img src="https://evil.example/pixel.png">', 500);
+  assert.ok(!html.includes('<img'));
+  assert.ok(html.includes('&lt;img'));
+});
+
 test('buildTriageComment is deterministic and marker-first', () => {
   const first = buildTriageComment(VERDICT);
   const second = buildTriageComment({ ...VERDICT, reasons: [...VERDICT.reasons] });

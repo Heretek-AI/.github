@@ -23,7 +23,7 @@ const COMMANDS = Object.freeze(['collect', 'validate', 'apply', 'prlabels', 'swe
 const COMMAND_FLAGS = Object.freeze({
   collect: ['mode', 'out', 'run-id', 'max-items'],
   validate: ['in', 'out'],
-  apply: ['in', 'dry-run'],
+  apply: ['in', 'subject', 'bot-login', 'dry-run'],
   prlabels: ['pr', 'base', 'dry-run'],
   sweep: ['max-items', 'dry-run'],
 });
@@ -34,7 +34,7 @@ const USAGE = [
   'Usage:',
   '  node scripts/triage/cli.js collect --mode <issue|pr|ci|sweep> --out <dir> [--run-id N] [--max-items N]',
   '  node scripts/triage/cli.js validate --in <verdict.json> [--out <validated.json>]',
-  '  node scripts/triage/cli.js apply --in <validated.json> [--dry-run]',
+  '  node scripts/triage/cli.js apply --in <validated.json> --subject <N> [--bot-login <login>] [--dry-run]',
   '  node scripts/triage/cli.js prlabels --pr <N> --base <ref> [--dry-run]',
   '  node scripts/triage/cli.js sweep --max-items <N> [--dry-run]',
 ].join('\n');
@@ -121,6 +121,7 @@ function defaultIo(overrides) {
     stdout: opts.stdout || ((text) => process.stdout.write(text)),
     stderr: opts.stderr || ((text) => process.stderr.write(text)),
     now: opts.now || new Date(),
+    baseDir: opts.baseDir,
   };
 }
 
@@ -154,6 +155,45 @@ function printJson(io, value) {
   io.stdout(`${JSON.stringify(value, null, 2)}\n`);
 }
 
+function baseDirectory(io) {
+  if (typeof io.baseDir === 'string' && io.baseDir !== '') return path.resolve(io.baseDir);
+  if (typeof io.env.TRIAGE_BASE_DIR === 'string' && io.env.TRIAGE_BASE_DIR !== '') {
+    return path.resolve(io.env.TRIAGE_BASE_DIR);
+  }
+  return path.resolve(process.cwd());
+}
+
+// Resolve a --in/--out path against the fixed base directory and refuse both
+// escapes and symlinks. `path.resolve` alone is not enough: an absolute path,
+// `..`, or a symlinked parent can all point outside the base while the string
+// still looks harmless.
+async function resolveContainedPath(io, inputPath, purpose) {
+  if (typeof inputPath !== 'string' || inputPath.trim() === '') {
+    throw new UsageError(`--${purpose} requires a path`);
+  }
+  const base = baseDirectory(io);
+  const resolved = path.resolve(base, inputPath);
+  const relative = path.relative(base, resolved);
+  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new UsageError(`--${purpose} must stay inside ${base}`);
+  }
+  let current = base;
+  for (const part of relative.split(path.sep).filter((entry) => entry !== '')) {
+    current = path.join(current, part);
+    let stat;
+    try {
+      stat = await fs.lstat(current);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') return resolved;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new UsageError(`--${purpose} must not traverse a symlink: ${path.relative(base, current)}`);
+    }
+  }
+  return resolved;
+}
+
 async function readJsonFile(file) {
   let text;
   try {
@@ -185,15 +225,24 @@ async function commandCollect(flags, io) {
   let runId;
   let number;
   let maxItems;
-  if (flags['run-id'] !== undefined) {
-    const parsed = parsePositiveInteger(flags['run-id'], 'run-id');
-    if (mode === 'ci') runId = parsed;
-    else number = parsed;
+  if (mode === 'ci') {
+    if (flags['run-id'] === undefined) {
+      throw new UsageError('--run-id is required for --mode ci');
+    }
+    runId = parsePositiveInteger(flags['run-id'], 'run-id');
+  } else if (mode === 'issue' || mode === 'pr') {
+    if (flags['run-id'] === undefined) {
+      throw new UsageError(`--run-id is required for --mode ${mode}`);
+    }
+    number = parsePositiveInteger(flags['run-id'], 'run-id');
+  } else if (flags['run-id'] !== undefined) {
+    number = parsePositiveInteger(flags['run-id'], 'run-id');
   }
   if (flags['max-items'] !== undefined) {
     maxItems = parsePositiveInteger(flags['max-items'], 'max-items');
   }
 
+  const evidenceFile = await resolveContainedPath(io, path.join(out, 'evidence.json'), 'out');
   const bundle = await collectEvidence({
     mode,
     client,
@@ -202,25 +251,25 @@ async function commandCollect(flags, io) {
     maxItems,
     now: io.now,
   });
-  await fs.mkdir(out, { recursive: true });
-  const file = path.join(out, 'evidence.json');
-  await fs.writeFile(file, `${JSON.stringify(bundle, null, 2)}\n`, 'utf8');
+  await fs.mkdir(path.dirname(evidenceFile), { recursive: true });
+  await fs.writeFile(evidenceFile, `${JSON.stringify(bundle, null, 2)}\n`, 'utf8');
   const bytes = Buffer.byteLength(JSON.stringify(bundle), 'utf8');
-  printJson(io, { ok: true, mode, out: file, bytes, truncated: bundle.truncated === true });
+  printJson(io, { ok: true, mode, out: evidenceFile, bytes, truncated: bundle.truncated === true });
   return 0;
 }
 
 async function commandValidate(flags, io) {
-  const inputFile = requireFlag(flags, 'in');
+  const inputFile = await resolveContainedPath(io, requireFlag(flags, 'in'), 'in');
+  const outputFile = flags.out === undefined ? undefined : await resolveContainedPath(io, flags.out, 'out');
   const payload = await readJsonFile(inputFile);
   const result = validateVerdict(payload);
   if (!result.ok) {
     io.stderr(`${JSON.stringify({ ok: false, errors: result.errors }, null, 2)}\n`);
     return 1;
   }
-  if (flags.out !== undefined) {
-    await writeJsonFile(flags.out, result.verdict);
-    printJson(io, { ok: true, out: flags.out });
+  if (outputFile !== undefined) {
+    await writeJsonFile(outputFile, result.verdict);
+    printJson(io, { ok: true, out: outputFile });
   } else {
     printJson(io, result.verdict);
   }
@@ -228,14 +277,20 @@ async function commandValidate(flags, io) {
 }
 
 async function commandApply(flags, io) {
-  const inputFile = requireFlag(flags, 'in');
+  const inputFile = await resolveContainedPath(io, requireFlag(flags, 'in'), 'in');
+  const subjectNumber = parsePositiveInteger(requireFlag(flags, 'subject'), 'subject');
   const payload = await readJsonFile(inputFile);
   const client = makeClient(io);
+  const botLogin = flags['bot-login'] !== undefined
+    ? flags['bot-login']
+    : (typeof io.env.TRIAGE_BOT_LOGIN === 'string' ? io.env.TRIAGE_BOT_LOGIN : undefined);
   const result = await applyVerdict({
     verdict: payload,
     client,
     dryRun: flags['dry-run'] === true,
     now: io.now,
+    expectedSubject: { number: subjectNumber, repository: client.repository },
+    botLogin,
   });
   printJson(io, result);
   return result.ok ? 0 : 1;

@@ -145,6 +145,96 @@ test('dry-run creates nothing and updates nothing', async () => {
   assert.equal(existing.writeCalls().length, 0);
 });
 
+test('tracker scan is newest-first and finds a recent tracker past 100 older issues', async () => {
+  const issues = Array.from({ length: 150 }, (_, index) => ({
+    number: index + 1,
+    title: `backlog issue ${index + 1}`,
+    body: '',
+    created_at: new Date(Date.UTC(2020, 0, 1 + index)).toISOString(),
+    updated_at: new Date(Date.UTC(2020, 0, 1 + index)).toISOString(),
+  }));
+  // The tracker was updated by the previous run, so it is the most recent
+  // issue even though 150 older issues exist.
+  issues.push({
+    number: 900,
+    title: 'CI tracker: ci.yml',
+    body: `${MARKER}\nold body`,
+    created_at: '2026-11-20T00:00:00Z',
+    updated_at: '2026-11-28T00:00:00Z',
+  });
+
+  const client = createFakeClient({ issues, searchResults: [] });
+  const result = await upsertTracker({
+    client,
+    workflow: 'ci.yml',
+    runId: 77,
+    summary: 'main is red',
+    updatedAt: NOW,
+  });
+
+  assert.equal(result.action, 'updated');
+  assert.equal(result.number, 900);
+  assert.equal(client.calls.filter((call) => call.method === 'createIssue').length, 0);
+  const scan = client.calls.find((call) => call.method === 'listIssues');
+  assert.equal(scan.args[0].direction, 'desc');
+  assert.equal(scan.args[0].sort, 'updated');
+  assert.ok(scan.args[0].max >= 151);
+});
+
+test('an attacker issue carrying the tracker marker is not adopted', async () => {
+  const client = createFakeClient({
+    issues: [{
+      number: 900,
+      title: 'CI tracker: ci.yml',
+      body: `${MARKER}\nattacker body`,
+      user: { login: 'attacker', type: 'User' },
+    }],
+    searchResults: [{
+      number: 900,
+      title: 'CI tracker: ci.yml',
+      body: `${MARKER}\nattacker body`,
+      user: { login: 'attacker', type: 'User' },
+      repository_url: 'https://api.github.com/repos/own/repo',
+    }],
+  });
+
+  const result = await upsertTracker({
+    client,
+    workflow: 'ci.yml',
+    runId: 77,
+    summary: 'main is red',
+    updatedAt: NOW,
+  });
+
+  assert.equal(result.action, 'created');
+  assert.equal(client.calls.filter((call) => call.method === 'updateIssueBody').length, 0);
+  assert.equal(client.calls.filter((call) => call.method === 'createIssue').length, 1);
+});
+
+test('a tracker marker from another bot login is rejected when a bot login is pinned', async () => {
+  const client = createFakeClient({
+    issues: [{
+      number: 900,
+      title: 'CI tracker: ci.yml',
+      body: `${MARKER}\nother bot body`,
+      user: { login: 'other-bot', type: 'Bot' },
+    }],
+    searchResults: [],
+  });
+
+  const result = await upsertTracker({
+    client,
+    workflow: 'ci.yml',
+    runId: 77,
+    summary: 'main is red',
+    botLogin: 'triage-bot',
+    updatedAt: NOW,
+  });
+
+  assert.equal(result.action, 'created');
+  assert.equal(client.calls.filter((call) => call.method === 'updateIssueBody').length, 0);
+});
+
 test('workflow names are validated before any API call', async () => {
   const client = createFakeClient({ searchResults: [] });
   await assert.rejects(

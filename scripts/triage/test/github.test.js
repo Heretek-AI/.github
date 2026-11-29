@@ -12,6 +12,35 @@ test('createClient rejects a malformed repository', () => {
   assert.throws(() => createClient({ repository: 'not-a-repo', fetchImpl: async () => {} }), /owner\/name/);
 });
 
+test('createClient rejects dot-segment repositories that would escape the API path', () => {
+  for (const repository of ['../issues', 'own/..', './repo', 'own/.', '../..']) {
+    assert.throws(
+      () => createClient({ repository, fetchImpl: async () => {} }),
+      /repository/,
+      `${repository} must be rejected`,
+    );
+  }
+  // A leading dot is legal and common (Heretek-AI/.github) as long as the
+  // segment is not purely dots.
+  assert.doesNotThrow(() => createClient({ repository: 'Heretek-AI/.github', fetchImpl: async () => {} }));
+});
+
+test('createClient requires https for a non-default apiBase', () => {
+  assert.throws(
+    () => createClient({ repository: REPO, apiBase: 'http://api.github.com', fetchImpl: async () => {} }),
+    /https/,
+  );
+  assert.throws(
+    () => createClient({ repository: REPO, apiBase: 'http://ghe.internal/api/v3', fetchImpl: async () => {} }),
+    /https/,
+  );
+  assert.doesNotThrow(() => createClient({
+    repository: REPO,
+    apiBase: 'https://ghe.internal/api/v3',
+    fetchImpl: async () => {},
+  }));
+});
+
 test('request sends auth, version and user agent headers', async () => {
   const fetchImpl = createFakeFetch(() => ({ number: 5, title: 'x' }));
   const client = createClient({ repository: REPO, token: 'secret-token', fetchImpl });

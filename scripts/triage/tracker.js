@@ -6,10 +6,13 @@
 // tracker is created only when no issue carries the marker; otherwise its body
 // is replaced in place. There is no code path that closes a tracker.
 
-const { buildTrackerBody, trackerMarker, assertWorkflow } = require('./markers');
+const { buildTrackerBody, trackerMarker, assertWorkflow, isBotAuthor } = require('./markers');
 
 const TRACKER_SEARCH_MAX = 20;
-const TRACKER_SCAN_MAX = 100;
+// The scan is newest-first, so a recently created/updated tracker is within the
+// first page. The hard cap only bounds how far back a stale tracker is found;
+// it never causes a duplicate of a recent tracker.
+const TRACKER_SCAN_MAX = 500;
 const TRACKER_TITLE_PREFIX = 'CI tracker: ';
 
 function issueBody(issue) {
@@ -28,9 +31,12 @@ function belongsToRepository(issue, repository) {
 async function findTrackerIssue(input) {
   const client = input.client;
   const workflow = assertWorkflow(input.workflow);
+  const botLogin = input.botLogin;
   const marker = trackerMarker(workflow);
 
-  const matches = (issue) => belongsToRepository(issue, client.repository) && issueBody(issue).includes(marker);
+  const matches = (issue) => belongsToRepository(issue, client.repository)
+    && isBotAuthor(issue.user, botLogin)
+    && issueBody(issue).includes(marker);
 
   if (typeof client.searchIssues === 'function') {
     const query = `repo:${client.repository} "${marker}" in:body`;
@@ -47,7 +53,16 @@ async function findTrackerIssue(input) {
   }
 
   if (typeof client.listIssues === 'function') {
-    const open = await client.listIssues({ state: 'open', max: TRACKER_SCAN_MAX });
+    // Newest-first: the tracker was updated by the previous run, so it is at
+    // the front regardless of how many older issues exist. Sorting oldest-first
+    // here would hide a recent tracker behind the first page and create a new
+    // one on every run.
+    const open = await client.listIssues({
+      state: 'open',
+      sort: 'updated',
+      direction: 'desc',
+      max: TRACKER_SCAN_MAX,
+    });
     const items = Array.isArray(open) ? open : [];
     return items.find(matches) || null;
   }
@@ -73,7 +88,7 @@ async function upsertTracker(input) {
     updatedAt: updatedAt instanceof Date ? updatedAt.toISOString() : updatedAt,
   });
 
-  const existing = await findTrackerIssue({ client, workflow });
+  const existing = await findTrackerIssue({ client, workflow, botLogin: options.botLogin });
   if (existing) {
     if (issueBody(existing) === body) {
       return { action: 'unchanged', number: existing.number, workflow };

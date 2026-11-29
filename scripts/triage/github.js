@@ -10,6 +10,10 @@ const DEFAULT_API_BASE = 'https://api.github.com';
 const DEFAULT_USER_AGENT = 'heretek-triage';
 const API_VERSION = '2022-11-28';
 const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+// A dot-only path segment is not a legal owner/repository name and would be
+// normalised away by URL resolution, letting "/repos/../issues/5" escape the
+// repository prefix.
+const DOT_SEGMENT_PATTERN = /^\.+$/;
 
 class GitHubError extends Error {
   constructor(message, details) {
@@ -26,7 +30,30 @@ function assertRepository(repository) {
   if (typeof repository !== 'string' || !REPOSITORY_PATTERN.test(repository)) {
     throw new TypeError('repository must be "owner/name"');
   }
+  const [owner, name] = repository.split('/');
+  if (DOT_SEGMENT_PATTERN.test(owner) || DOT_SEGMENT_PATTERN.test(name)) {
+    throw new TypeError('repository must not contain "." or ".." path segments');
+  }
   return repository;
+}
+
+// The default GitHub API base is HTTPS. Any override (GHE, tests) must also be
+// HTTPS: an http apiBase would put a bearer token on the wire in clear text.
+function normalizeApiBase(raw) {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (value === '') return DEFAULT_API_BASE;
+  const trimmed = value.replace(/\/+$/, '');
+  if (trimmed === DEFAULT_API_BASE) return DEFAULT_API_BASE;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch (error) {
+    throw new TypeError('apiBase must be an absolute https URL');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new TypeError('apiBase must use https unless it is the default GitHub API');
+  }
+  return trimmed;
 }
 
 function assertPositiveInteger(value, name) {
@@ -61,7 +88,7 @@ function createClient(options) {
   const repository = assertRepository(opts.repository);
   const [owner, repo] = repository.split('/');
   const token = typeof opts.token === 'string' && opts.token !== '' ? opts.token : null;
-  const apiBase = typeof opts.apiBase === 'string' && opts.apiBase !== '' ? opts.apiBase.replace(/\/+$/, '') : DEFAULT_API_BASE;
+  const apiBase = normalizeApiBase(opts.apiBase);
   const userAgent = typeof opts.userAgent === 'string' && opts.userAgent !== '' ? opts.userAgent : DEFAULT_USER_AGENT;
   const injectedFetch = opts.fetchImpl;
 
@@ -264,5 +291,6 @@ module.exports = {
   buildQuery,
   parseLinkNext,
   assertRepository,
+  normalizeApiBase,
   createClient,
 };

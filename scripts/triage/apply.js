@@ -16,8 +16,14 @@ const {
   NEEDS_HUMAN,
 } = require('./verdict');
 const { AREA_LABELS } = require('./pr-checks');
-const { TRIAGE_COMMENT_MARKER, buildTriageComment } = require('./markers');
+const { TRIAGE_COMMENT_MARKER, buildTriageComment, isBotAuthor } = require('./markers');
 const { upsertTracker } = require('./tracker');
+
+// The marker comment is found by scanning the whole thread (bounded), not just
+// the first page. A triage comment at position 600 must still be found, or each
+// run posts another copy.
+const COMMENT_SCAN_MAX = 10000;
+const COMMENTS_PER_PAGE = 100;
 
 const ALLOWED_LABELS = Object.freeze([
   ...CLASSIFICATION_LABELS,
@@ -65,13 +71,23 @@ function desiredLabelsFor(verdict) {
   return [...labels].filter((label) => ALLOWED_LABELS.includes(label)).sort();
 }
 
-async function applyComment({ client, number, verdict, dryRun }) {
+async function applyComment({ client, number, verdict, dryRun, botLogin }) {
   const body = buildTriageComment(verdict);
-  // Scan well past the first page so a marker comment on a long issue is still
-  // found; pagination stops early when there are fewer comments.
-  const comments = await client.listComments(number, { max: 500, perPage: 100 });
+  // Paginate the whole thread (with a hard bound) so a marker comment past the
+  // first 500 entries is still found. Pagination stops early on a short page.
+  const comments = await client.listComments(number, {
+    max: COMMENT_SCAN_MAX,
+    perPage: COMMENTS_PER_PAGE,
+    maxPages: Math.ceil(COMMENT_SCAN_MAX / COMMENTS_PER_PAGE),
+  });
   const list = Array.isArray(comments) ? comments : [];
-  const existing = list.find((comment) => comment && typeof comment.body === 'string' && comment.body.includes(TRIAGE_COMMENT_MARKER));
+  // Only the bot's own marker counts. An attacker can pre-comment the marker;
+  // without the author check their comment becomes the dedupe key and the PATCH
+  // fails after labels were already written.
+  const existing = list.find((comment) => comment
+    && typeof comment.body === 'string'
+    && comment.body.includes(TRIAGE_COMMENT_MARKER)
+    && isBotAuthor(comment.user, botLogin));
 
   if (existing) {
     if (existing.body === body) return 'unchanged';
@@ -86,16 +102,24 @@ async function applyComment({ client, number, verdict, dryRun }) {
 }
 
 async function applyIssueOrPull(input) {
-  const { client, verdict, dryRun, now } = input;
+  const { client, verdict, dryRun, now, botLogin } = input;
   const number = verdict.subject.number;
   const issue = await client.getIssue(number);
   const current = normalizeLabelNames(issue && issue.labels);
   const desired = desiredLabelsFor(verdict);
 
   const toAdd = desired.filter((label) => !current.includes(label));
+  // A null state/priority verdict field means "no opinion", not "remove the
+  // label". Unlike areas, dropping state or priority would silently de-queue an
+  // issue, so those dimensions are only reconciled when the verdict names them.
   const toRemove = current
-    .filter((label) => REMOVABLE_LABELS.includes(label) && !desired.includes(label))
-    .filter((label) => label !== NEEDS_HUMAN)
+    .filter((label) => {
+      if (label === NEEDS_HUMAN) return false;
+      if (STATE_LABELS.includes(label)) return verdict.state !== null && !desired.includes(label);
+      if (PRIORITY_LABELS.includes(label)) return verdict.priority !== null && !desired.includes(label);
+      if (AREA_LABELS.includes(label)) return !desired.includes(label);
+      return false;
+    })
     .sort();
 
   if (!dryRun) {
@@ -108,7 +132,7 @@ async function applyIssueOrPull(input) {
     }
   }
 
-  const commentAction = await applyComment({ client, number, verdict, dryRun });
+  const commentAction = await applyComment({ client, number, verdict, dryRun, botLogin });
 
   return {
     ok: true,
@@ -128,7 +152,7 @@ async function applyIssueOrPull(input) {
 }
 
 async function applyCi(input) {
-  const { client, verdict, dryRun, now } = input;
+  const { client, verdict, dryRun, now, botLogin } = input;
   const tracker = await upsertTracker({
     client,
     workflow: verdict.subject.workflow,
@@ -136,6 +160,7 @@ async function applyCi(input) {
     summary: verdict.summary,
     reasons: verdict.reasons,
     suspectedInjection: verdict.suspectedInjection,
+    botLogin,
     updatedAt: now,
     dryRun,
   });
@@ -156,6 +181,32 @@ async function applyCi(input) {
   };
 }
 
+// The verdict is untrusted review output. It may only describe the subject the
+// apply job was triggered for; otherwise an injected verdict for #42 would edit
+// issue #1. When no expectation is supplied by a caller (unit tests), it
+// defaults to the verdict's own subject so behaviour stays backwards
+// compatible; the CLI always supplies the triggering number.
+function checkSubjectBinding(verdict, expectedSubject, repository) {
+  const errors = [];
+  if (!expectedSubject) return errors;
+  if (expectedSubject.repository !== undefined && expectedSubject.repository !== repository) {
+    errors.push({
+      path: 'subject.repository',
+      message: `verdict applies to ${repository}, not ${expectedSubject.repository}`,
+    });
+  }
+  const expectedNumber = expectedSubject.number;
+  if (!Number.isInteger(expectedNumber) || expectedNumber <= 0) return errors;
+  const actual = verdict.subject.kind === 'ci' ? verdict.subject.runId : verdict.subject.number;
+  if (actual !== expectedNumber) {
+    errors.push({
+      path: verdict.subject.kind === 'ci' ? 'subject.runId' : 'subject.number',
+      message: `does not match the triggering subject ${expectedNumber}`,
+    });
+  }
+  return errors;
+}
+
 async function applyVerdict(input) {
   const options = input || {};
   const validation = validateVerdict(options.verdict);
@@ -171,13 +222,30 @@ async function applyVerdict(input) {
   if (!client || typeof client.repository !== 'string') {
     throw new TypeError('client with a repository is required');
   }
+  const verdict = validation.verdict;
+  const expectedSubject = options.expectedSubject === undefined || options.expectedSubject === null
+    ? {
+      number: verdict.subject.kind === 'ci' ? verdict.subject.runId : verdict.subject.number,
+      repository: client.repository,
+    }
+    : options.expectedSubject;
+  const bindingErrors = checkSubjectBinding(verdict, expectedSubject, client.repository);
+  if (bindingErrors.length > 0) {
+    return {
+      ok: false,
+      applied: false,
+      dryRun: options.dryRun === true,
+      errors: bindingErrors,
+    };
+  }
   const opts = {
     client,
-    verdict: validation.verdict,
+    verdict,
     dryRun: options.dryRun === true,
     now: options.now === undefined ? new Date() : options.now,
+    botLogin: typeof options.botLogin === 'string' && options.botLogin !== '' ? options.botLogin : undefined,
   };
-  if (validation.verdict.subject.kind === 'ci') {
+  if (verdict.subject.kind === 'ci') {
     return applyCi(opts);
   }
   return applyIssueOrPull(opts);
@@ -186,6 +254,8 @@ async function applyVerdict(input) {
 module.exports = {
   ALLOWED_LABELS,
   REMOVABLE_LABELS,
+  COMMENT_SCAN_MAX,
   desiredLabelsFor,
+  checkSubjectBinding,
   applyVerdict,
 };

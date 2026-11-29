@@ -22,6 +22,18 @@ const FORBIDDEN_METHODS = Object.freeze([
   'replaceLabels',
 ]);
 
+function normalizeUser(user) {
+  if (user && typeof user === 'object' && typeof user.login === 'string' && user.login !== '') {
+    return {
+      login: user.login,
+      ...(typeof user.type === 'string' ? { type: user.type } : {}),
+    };
+  }
+  // GitHub responses always carry an author. Tests model the normal case: the
+  // repository's own automation created the issue/comment.
+  return { login: 'triage-bot', type: 'Bot' };
+}
+
 function normalizeIssue(issue) {
   const createdAt = issue.createdAt || issue.created_at || '2026-01-01T00:00:00Z';
   return {
@@ -29,6 +41,7 @@ function normalizeIssue(issue) {
     title: issue.title || `Issue ${issue.number}`,
     state: issue.state || 'open',
     body: issue.body || '',
+    user: normalizeUser(issue.user),
     created_at: createdAt,
     updated_at: issue.updatedAt || issue.updated_at || createdAt,
     labels: (issue.labels || []).map((label) => (typeof label === 'string' ? { name: label } : label)),
@@ -40,6 +53,7 @@ function normalizeIssue(issue) {
 function cloneIssue(issue) {
   return {
     ...issue,
+    ...(issue.user ? { user: { ...issue.user } } : {}),
     labels: issue.labels.map((label) => ({ ...label })),
   };
 }
@@ -56,7 +70,7 @@ function createFakeClient(options) {
     comments.set(Number(number), list.map((comment, index) => ({
       id: comment.id || index + 1,
       body: comment.body,
-      user: comment.user || { login: 'bot' },
+      user: normalizeUser(comment.user),
     })));
   }
 
@@ -109,16 +123,23 @@ function createFakeClient(options) {
       record('getIssue', [number]);
       return cloneIssue(getIssueRecord(number));
     },
-    async listComments(number) {
-      record('listComments', [number]);
+    async listComments(number, commentOptions) {
+      record('listComments', [number, commentOptions]);
       const list = comments.get(Number(number)) || [];
-      return list.map((comment) => ({ ...comment }));
+      const options = commentOptions || {};
+      // Model the REST endpoint's bounded window only when the caller opts in:
+      // collect's fixture assumes the full fixture list is returned.
+      const max = opts.enforceListCommentsMax === true
+        && Number.isInteger(options.max) && options.max > 0
+        ? options.max
+        : list.length;
+      return list.slice(0, max).map((comment) => ({ ...comment, user: { ...comment.user } }));
     },
     async createComment(number, body) {
       record('createComment', [number, body]);
       const list = comments.get(Number(number)) || [];
       nextCommentId += 1;
-      const comment = { id: nextCommentId, body, user: { login: 'triage-bot' } };
+      const comment = { id: nextCommentId, body, user: { login: 'triage-bot', type: 'Bot' } };
       list.push(comment);
       comments.set(Number(number), list);
       return { ...comment };
@@ -169,13 +190,18 @@ function createFakeClient(options) {
     },
     async listIssues(listOptions) {
       record('listIssues', [listOptions]);
+      const options = listOptions || {};
       const list = [...issues.values()]
-        .filter((issue) => !listOptions || !listOptions.state || issue.state === listOptions.state)
+        .filter((issue) => !options.state || issue.state === options.state)
         .map(cloneIssue);
-      if (listOptions && listOptions.direction === 'asc') {
-        list.sort((left, right) => new Date(left.created_at) - new Date(right.created_at) || left.number - right.number);
-      }
-      const max = listOptions && Number.isInteger(listOptions.max) ? listOptions.max : list.length;
+      const sortKey = options.sort === 'updated' ? 'updated_at' : 'created_at';
+      const direction = options.direction === 'desc' ? -1 : 1;
+      list.sort((left, right) => {
+        const delta = new Date(left[sortKey]) - new Date(right[sortKey]);
+        if (delta !== 0) return delta * direction;
+        return (left.number - right.number) * direction;
+      });
+      const max = Number.isInteger(options.max) ? options.max : list.length;
       return list.slice(0, max);
     },
     async getIssueTimeline(number, timelineOptions) {
