@@ -170,6 +170,43 @@ test('issue evidence keeps the newest comments from the last page, not the oldes
   assert.equal(calls[0].args[1].page, 2, 'the last page is requested, not page 1');
 });
 
+test('issue evidence keeps the newest comment window regardless of page alignment', async (t) => {
+  const window = LIMITS.comments;
+  // Counts chosen around every page boundary: a partial last page must not
+  // shrink the retained window (201 comments used to keep exactly one).
+  for (const count of [0, 1, 19, 20, 21, 99, 100, 101, 199, 200, 201, 250, 351]) {
+    await t.test(`count ${count}`, async () => {
+      const comments = Array.from({ length: count }, (_, index) => ({
+        id: index + 1,
+        body: `comment ${index}`,
+        user: { login: 'u' },
+        created_at: '2026-11-01T00:00:00Z',
+      }));
+      const client = createFakeClient({
+        issues: [{ number: 11, title: 'long thread', body: 'b' }],
+        comments: { 11: comments },
+      });
+
+      const bundle = await collectEvidence({ mode: 'issue', client, number: 11, now: NOW });
+
+      const kept = Math.min(window, count);
+      assert.equal(bundle.commentCount, count, 'the true total is reported');
+      assert.equal(bundle.comments.length, kept, `kept min(window, count) for ${count}`);
+      assert.equal(bundle.omittedComments, count - kept);
+      assert.equal(bundle.commentsTruncated, count > window);
+      assert.deepEqual(
+        bundle.comments.map((comment) => comment.id),
+        Array.from({ length: kept }, (_, index) => count - kept + index + 1),
+        'the kept comments are the newest suffix',
+      );
+
+      const calls = client.calls.filter((call) => call.method === 'listComments');
+      assert.ok(calls.length <= 2, `at most two comment pages are fetched (got ${calls.length})`);
+      if (count === 0) assert.equal(calls.length, 0, 'no fetch when the thread is empty');
+    });
+  }
+});
+
 test('issue evidence with no declared comment count still reports what it fetched', async () => {
   const comments = Array.from({ length: 25 }, (_, index) => ({
     id: index + 1,

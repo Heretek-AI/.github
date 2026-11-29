@@ -177,25 +177,37 @@ async function collectIssue(client, number, now) {
   // The comments endpoint is oldest-first and has no reverse ordering. Fetching
   // a small prefix and then slicing its tail yields the middle of the thread,
   // not the newest comments: a 200-comment issue would keep comments 21..40.
-  // Use the issue's own comment count to address the LAST page instead, and
-  // keep only the tail of that page. One request covers LIMITS.comments because
-  // perPage (100) is larger than the retained window (20).
+  // Use the issue's own comment count to start at the page that still contains
+  // the newest `windowSize` comments, then read FORWARD until the last page.
+  // Starting at the last page alone is not enough: a 201-comment issue puts a
+  // single comment on page 3, so the retained window would collapse to one.
   const declaredCount = Number.isInteger(issue.comments) && issue.comments >= 0
     ? issue.comments
     : null;
   const perPage = 100;
+  const windowSize = LIMITS.comments;
   let list = [];
   if (declaredCount !== 0) {
-    const lastPage = declaredCount === null ? 1 : Math.max(1, Math.ceil(declaredCount / perPage));
+    let startPage = 1;
+    let maxPages = 1;
+    if (declaredCount !== null) {
+      const lastPage = Math.max(1, Math.ceil(declaredCount / perPage));
+      // floor((count - windowSize) / perPage) + 1 is the earliest page that can
+      // still hold `windowSize` comments; never past the last page or below 1.
+      startPage = Math.max(1, Math.min(Math.floor((declaredCount - windowSize) / perPage) + 1, lastPage));
+      // windowSize (20) is far smaller than perPage (100), so the forward scan
+      // needs at most two pages. The bound keeps the fetch cost flat.
+      maxPages = lastPage - startPage + 1;
+    }
     const comments = await client.listComments(issueNumber, {
-      max: perPage,
+      max: perPage * 2,
       perPage,
-      page: lastPage,
-      maxPages: 1,
+      page: startPage,
+      maxPages,
     });
     list = Array.isArray(comments) ? comments : [];
   }
-  const kept = list.slice(-LIMITS.comments);
+  const kept = list.slice(-windowSize);
   // Report the true totals. When the payload omits the count (older fixtures,
   // not the real API) fall back to what was actually fetched and say so by
   // construction rather than claiming the whole thread was read.
