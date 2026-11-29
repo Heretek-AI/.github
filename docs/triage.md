@@ -26,15 +26,18 @@ keeps owning diff review, and the triage workflow never reviews a diff.
 
 ## Trust model
 
-The workflow is split into three jobs so that untrusted text never reaches a
-process that can write to GitHub. Evidence crosses job boundaries only as
-uploaded JSON artifacts.
+The workflow is split into three jobs so that the model/review job never holds
+write scope. Untrusted content crosses job boundaries only as uploaded JSON
+artifacts. The write-capable, deterministic `apply` process downloads and reads
+those artifacts as data. Verdict-driven writes require schema validation and
+subject binding; the separate deterministic pass applies only its fixed label
+policy.
 
 | Stage | Who holds it | What it may do |
 | --- | --- | --- |
 | `collect` | untrusted input | Reads this repository's issues, pull requests and workflow runs through a read-only token and writes `.triage/inputs/evidence.json`. It never invokes a model. |
 | `review` | the agent | Reads the evidence artifact, treats it as data, and writes verdict JSON to `.triage/outputs/`. It holds no write-capable token, has no shell, and cannot call arbitrary network endpoints. |
-| `apply` | deterministic code | For a non-empty review, downloads the verdicts and `evidence.json`, requires at least one verdict file (a missing verdict fails the run), validates each verdict with `cli.js validate`, runs the deterministic `prlabels`/`sweep` passes before applying verdicts, subject-binds each verdict against the evidence, then calls `cli.js apply --kind <issue\|pr\|ci> --subject <N>` to write the verdict's labels, marker comment and tracker. For an empty sweep (`item_count == '0'`), `review` and the Download verdicts / Validate verdicts / Apply verdicts steps are skipped, but `apply` still runs the deterministic `cli.js sweep` demotion pass. |
+| `apply` | deterministic code | For a non-empty review, downloads the verdicts and `evidence.json`, requires at least one verdict file (a missing verdict fails the run), and validates each verdict with `cli.js validate`. For each verdict, it then subject-binds that verdict against the evidence before calling `cli.js apply --kind <issue\|pr\|ci> --subject <N>` to write the verdict's labels, marker comment and tracker. Validated verdicts are applied first; the deterministic policy pass runs last (`prlabels` for pull requests, `sweep` for sweeps), so sweep demotion is final. For an empty sweep (`item_count == '0'`), `review` and the Download verdicts / Validate verdicts / Apply verdicts steps are skipped, but `apply` still runs the final deterministic `cli.js sweep` demotion pass. |
 
 The trust boundary is enforced, not just documented:
 
@@ -49,9 +52,9 @@ The trust boundary is enforced, not just documented:
   untrusted data and to record attempted prompt injection in the verdict
   (`suspectedInjection: true`).
 - `apply` validates every verdict against the schema in `cli.js validate`
-  before any client call. A verdict that fails validation is never used. A
-  verdict whose subject does not match the triggering issue/PR number (or CI
-  run id) is refused by `apply --subject`.
+  before any verdict-driven client call. A verdict that fails validation is
+  never used. A verdict whose subject does not match the triggering issue/PR
+  number (or CI run id) is refused by `apply --subject`.
 - For a sweep, `apply` additionally checks that the verdict's target number was
   actually selected by `collect` before writing, so a verdict cannot retarget an
   unrelated issue.
@@ -106,9 +109,9 @@ the `mode` input.
 | Mode | Caller event | `run_id` | What happens |
 | --- | --- | --- | --- |
 | `issue` | `issues: [opened, edited, reopened]` | issue number | One verdict for the issue; label reconciliation and one marker comment |
-| `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | One agent verdict in `review` for same-repository pull requests; a fork pull request gets no verdict because the action declines it (`allow_fork_prs` defaults to `false`), leaving a red-but-empty check. In `apply` the verdict is validated first, then deterministic `area/*` labelling from changed paths runs (no model), then the verdict's labels and one marker comment are written |
+| `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | One agent verdict in `review` for same-repository pull requests; a fork pull request gets no verdict because the action declines it (`allow_fork_prs` defaults to `false`), leaving a red-but-empty check. In `apply` the verdict is validated and subject-bound first, then its labels and one marker comment are written; deterministic `area/*` labelling from changed paths runs last (no model) |
 | `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | Collects the failing run and its jobs, then upserts the rolling tracker issue for that repository and workflow; no labels, no marker comment and no pull request linkage |
-| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | unused (validated if supplied) | Collects up to 25 open issues oldest-first. For a non-empty window, `review` asks the agent for one verdict per collected item and at least one verdict file is required; validated verdicts are applied through `--kind issue`. For an empty window (`item_count == '0'`), `review` and all verdict steps are skipped, while `apply` still runs the deterministic `cli.js sweep` pass to demote stale `needs repro` issues |
+| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | unused (validated if supplied) | Collects up to 25 open issues oldest-first. For a non-empty window, `review` asks the agent for one verdict per collected item and at least one verdict file is required; validated verdicts are applied first through `--kind issue`, then the deterministic `cli.js sweep` pass runs last to demote eligible `needs repro` issues. For an empty window (`item_count == '0'`), `review` and all verdict steps are skipped, while `apply` still runs the final deterministic `cli.js sweep` pass |
 
 Notes:
 
@@ -211,8 +214,9 @@ Reconciliation rules:
 - Evidence text is neutralised before rendering: HTML escaped, `@` mentions
   broken, Unicode bidi/zero-width characters stripped, markdown heading, link
   and image syntax escaped.
-- All scans are bounded. A tracker search is newest-first and capped, so a
-  recently updated tracker is found without walking an entire backlog.
+- All scans are bounded. Tracker search is best-effort and capped at 20 results;
+  it makes no ordering promise. If search misses or fails, the fallback scans up
+  to 500 open issues newest-first (`sort=updated&direction=desc`).
 
 ## Sweep policy
 
@@ -221,23 +225,29 @@ same three-job structure, with one empty-window exception. When `collect`
 returns at least one item, `review` asks the agent to read the collected items
 and write one verdict per item; the workflow requires at least one verdict file.
 If no verdict file is produced, `review` fails, and malformed verdicts fail
-validation and are never applied. Valid verdicts are applied through the normal
-`--kind issue` path, which means a non-empty sweep can add labels and the rolling
-marker comment to the issues it reviewed. When `collect` returns zero items,
-`review` and the Download verdicts / Validate verdicts / Apply verdicts steps are
-skipped, but `apply` still runs the deterministic `cli.js sweep` demotion pass.
+validation and are never applied. Valid verdicts are applied first through the
+normal `--kind issue` path, which means a non-empty sweep can add labels and the
+rolling marker comment to the issues it reviewed. The deterministic policy pass
+runs last, so sweep demotion is final. When `collect` returns zero items, `review`
+and the Download verdicts / Validate verdicts / Apply verdicts steps are skipped,
+but `apply` still runs the final deterministic `cli.js sweep` demotion pass.
 
-The deterministic part is a **separate** pass: `cli.js sweep` runs in `apply`
-before the verdicts and demotes stale `needs repro` issues. It never closes
-anything.
+The deterministic part is a **separate final** pass: `cli.js sweep` runs in
+`apply` after verdict application and demotes eligible `needs repro` issues. It
+never closes anything.
 
-- **Demotion:** an issue labeled `needs repro` for **14 days** or more is
-  demoted: `needs triage` is added first, then `needs repro` is removed, so the
-  issue is never left without a state label. The clock starts at the most recent
-  `labeled` event for `needs repro`, falling back to `updated_at` and then
-  `created_at` when the timeline is unavailable. If the bounded timeline budget
-  is exhausted before the label event is found, the age is unknown and the issue
-  is skipped rather than demoted using `updated_at`.
+- **Eligibility and demotion:** `needs repro` must have been present for at least
+  **14 days** before an issue is eligible, and a sweep must inspect the issue
+  under the 25-item cap before demoting it. The normal clock measures the current
+  `needs repro` label period, starting at the most recent `labeled` event for that
+  label—not the age of the issue itself. A remove-and-reapply sequence starts a
+  new period at the newer label event. Only when the timeline is unavailable may
+  the code fall back conservatively to `updated_at` (then `created_at` if no valid
+  update timestamp exists). A complete timeline with no label event, or a bounded
+  timeline whose budget ends before the event, leaves the age unknown and skips
+  demotion rather than guessing from `updated_at`. Once eligibility is
+  established for an inspected issue, `needs triage` is added first, then
+  `needs repro` is removed, so the issue is never left without a state label.
 - The sweep **never closes an issue**. There is no close path in `sweep.js`.
 - `dry_run` reports `would-demote` without writing.
 
@@ -362,8 +372,9 @@ To install in a repository:
    (the slash command is the cheapest repeatable check), open a trivial pull
    request (deterministic `area/*` labels), and let one failing workflow finish
    (tracker upsert).
-6. Leave the daily sweep enabled for at least one full demotion window, and
-   confirm a `needs repro` issue older than 14 days moves to `needs triage`
+6. Leave the daily sweep enabled for at least one full eligibility window, and
+   confirm an issue whose `needs repro` label has been present for at least 14
+   days, and that is inspected under the 25-item cap, moves to `needs triage`
    without being closed.
 7. Only after the pilot is clean should other repositories adopt the caller.
 
@@ -415,10 +426,13 @@ runtime requirement is Node 20+), uses `node:test` only, and touches no network.
   when no marker is found and one GET when the marker is on the last page. When
   the declared count is not an integer, the lookup instead uses the bounded
   oldest-first scan.
-- **Demotion is not immediate.** A `needs repro` issue waits the full 14 days
-  before it is demoted, and the sweep inspects at most 25 items per daily run.
-  A non-stale `needs repro` issue can therefore sit for up to 14 days even when
-  a maintainer already considers it stale.
+- **Demotion is eligibility-gated, not a 14-day deadline.** The `needs repro`
+  label must have been present for at least 14 days before an issue is eligible,
+  measured from the current label event rather than the age of the issue itself.
+  The issue must also be inspected by a sweep, which considers at most 25 items
+  per run. A backlog can therefore delay eligible issues beyond 14 days; a 26th
+  eligible issue can wait additional daily runs. The threshold is not a
+  guaranteed maximum latency. Nothing is closed.
 - **`node --test` is not wired into `ci.yml` yet.** The test command above is
   the documented local check; CI does not run it, so a regression in
   `scripts/triage/` is caught only by a human or by the reviewer.
