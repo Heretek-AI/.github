@@ -1,0 +1,231 @@
+'use strict';
+
+// In-memory fake of the narrow GitHub client surface used by apply, tracker,
+// sweep and the CLI tests. Every method records the call so tests can assert
+// that forbidden writes never happen.
+
+const WRITE_METHODS = Object.freeze([
+  'addLabels',
+  'removeLabel',
+  'createComment',
+  'updateComment',
+  'createIssue',
+  'updateIssueBody',
+]);
+
+const FORBIDDEN_METHODS = Object.freeze([
+  'closeIssue',
+  'closePullRequest',
+  'mergePullRequest',
+  'markReadyForReview',
+  'deleteComment',
+  'replaceLabels',
+]);
+
+function normalizeIssue(issue) {
+  const createdAt = issue.createdAt || issue.created_at || '2026-01-01T00:00:00Z';
+  return {
+    number: issue.number,
+    title: issue.title || `Issue ${issue.number}`,
+    state: issue.state || 'open',
+    body: issue.body || '',
+    created_at: createdAt,
+    updated_at: issue.updatedAt || issue.updated_at || createdAt,
+    labels: (issue.labels || []).map((label) => (typeof label === 'string' ? { name: label } : label)),
+    ...(issue.pull_request ? { pull_request: issue.pull_request } : {}),
+    ...(issue.repository_url ? { repository_url: issue.repository_url } : {}),
+  };
+}
+
+function cloneIssue(issue) {
+  return {
+    ...issue,
+    labels: issue.labels.map((label) => ({ ...label })),
+  };
+}
+
+function createFakeClient(options) {
+  const opts = options || {};
+  const repository = opts.repository || 'own/repo';
+
+  const issues = new Map();
+  for (const issue of opts.issues || []) issues.set(issue.number, normalizeIssue(issue));
+
+  const comments = new Map();
+  for (const [number, list] of Object.entries(opts.comments || {})) {
+    comments.set(Number(number), list.map((comment, index) => ({
+      id: comment.id || index + 1,
+      body: comment.body,
+      user: comment.user || { login: 'bot' },
+    })));
+  }
+
+  const timelines = new Map();
+  for (const [number, list] of Object.entries(opts.timeline || {})) {
+    timelines.set(Number(number), list);
+  }
+
+  const runs = new Map(Object.entries(opts.runs || {}).map(([id, run]) => [Number(id), run]));
+  const runJobs = new Map(Object.entries(opts.jobs || {}).map(([id, jobs]) => [Number(id), jobs]));
+  const pulls = new Map(Object.entries(opts.pulls || {}).map(([number, pull]) => [Number(number), pull]));
+  const pullFiles = new Map(Object.entries(opts.pullFiles || {}).map(([number, files]) => [Number(number), files]));
+
+  const calls = [];
+  const forbiddenCalls = [];
+  let nextCommentId = 9000;
+  let nextIssueNumber = opts.nextIssueNumber || 7001;
+
+  function record(method, args) {
+    calls.push({ method, args });
+    if (FORBIDDEN_METHODS.includes(method)) forbiddenCalls.push({ method, args });
+  }
+
+  function getIssueRecord(number) {
+    const issue = issues.get(Number(number));
+    if (!issue) throw new Error(`fake: issue ${number} not found`);
+    return issue;
+  }
+
+  function findComment(commentId) {
+    for (const [number, list] of comments.entries()) {
+      const index = list.findIndex((comment) => comment.id === commentId);
+      if (index !== -1) return { number, list, index };
+    }
+    throw new Error(`fake: comment ${commentId} not found`);
+  }
+
+  function searchList(query, searchOptions) {
+    const source = typeof opts.searchResults === 'function'
+      ? opts.searchResults(query, searchOptions)
+      : (opts.searchResults || []);
+    return Array.isArray(source) ? source : [];
+  }
+
+  const client = {
+    repository,
+    calls,
+    issues,
+    async getIssue(number) {
+      record('getIssue', [number]);
+      return cloneIssue(getIssueRecord(number));
+    },
+    async listComments(number) {
+      record('listComments', [number]);
+      const list = comments.get(Number(number)) || [];
+      return list.map((comment) => ({ ...comment }));
+    },
+    async createComment(number, body) {
+      record('createComment', [number, body]);
+      const list = comments.get(Number(number)) || [];
+      nextCommentId += 1;
+      const comment = { id: nextCommentId, body, user: { login: 'triage-bot' } };
+      list.push(comment);
+      comments.set(Number(number), list);
+      return { ...comment };
+    },
+    async updateComment(commentId, body) {
+      record('updateComment', [commentId, body]);
+      const found = findComment(commentId);
+      found.list[found.index] = { ...found.list[found.index], body };
+      return { ...found.list[found.index] };
+    },
+    async addLabels(number, labels) {
+      record('addLabels', [number, labels]);
+      const issue = getIssueRecord(number);
+      const names = issue.labels.map((label) => label.name);
+      for (const label of labels) {
+        if (!names.includes(label)) {
+          issue.labels.push({ name: label });
+          names.push(label);
+        }
+      }
+      return issue.labels.map((label) => ({ ...label }));
+    },
+    async removeLabel(number, label) {
+      record('removeLabel', [number, label]);
+      if (label === 'needs-human') throw new Error('fake: needs-human is one-way');
+      const issue = getIssueRecord(number);
+      issue.labels = issue.labels.filter((entry) => entry.name !== label);
+      return issue.labels.map((entry) => ({ ...entry }));
+    },
+    async createIssue(input) {
+      record('createIssue', [input]);
+      const number = nextIssueNumber;
+      nextIssueNumber += 1;
+      const issue = normalizeIssue({
+        number,
+        title: input.title,
+        body: input.body,
+        labels: input.labels || [],
+      });
+      issues.set(number, issue);
+      return cloneIssue(issue);
+    },
+    async updateIssueBody(number, body) {
+      record('updateIssueBody', [number, body]);
+      const issue = getIssueRecord(number);
+      issue.body = body;
+      return cloneIssue(issue);
+    },
+    async listIssues(listOptions) {
+      record('listIssues', [listOptions]);
+      const list = [...issues.values()]
+        .filter((issue) => !listOptions || !listOptions.state || issue.state === listOptions.state)
+        .map(cloneIssue);
+      if (listOptions && listOptions.direction === 'asc') {
+        list.sort((left, right) => new Date(left.created_at) - new Date(right.created_at) || left.number - right.number);
+      }
+      const max = listOptions && Number.isInteger(listOptions.max) ? listOptions.max : list.length;
+      return list.slice(0, max);
+    },
+    async getIssueTimeline(number, timelineOptions) {
+      record('getIssueTimeline', [number, timelineOptions]);
+      return (timelines.get(Number(number)) || []).map((event) => ({ ...event }));
+    },
+    async searchIssues(query, searchOptions) {
+      record('searchIssues', [query, searchOptions]);
+      return searchList(query, searchOptions).map((issue) => cloneIssue(normalizeIssue(issue)));
+    },
+    async getWorkflowRun(runId) {
+      record('getWorkflowRun', [runId]);
+      const run = runs.get(Number(runId));
+      if (!run) throw new Error(`fake: run ${runId} not found`);
+      return run;
+    },
+    async listRunJobs(runId) {
+      record('listRunJobs', [runId]);
+      const jobs = runJobs.get(Number(runId));
+      if (!jobs) throw new Error(`fake: jobs for run ${runId} not found`);
+      return jobs;
+    },
+    async getPull(number) {
+      record('getPull', [number]);
+      const pull = pulls.get(Number(number));
+      if (!pull) throw new Error(`fake: pull ${number} not found`);
+      return pull;
+    },
+    async listPullFiles(number) {
+      record('listPullFiles', [number]);
+      return (pullFiles.get(Number(number)) || []).map((file) => ({ ...file }));
+    },
+  };
+
+  for (const method of FORBIDDEN_METHODS) {
+    client[method] = async (...args) => {
+      record(method, args);
+      throw new Error(`fake: forbidden operation ${method} was called`);
+    };
+  }
+
+  client.writeCalls = () => calls.filter((call) => WRITE_METHODS.includes(call.method));
+  client.forbiddenCalls = () => forbiddenCalls.slice();
+  client.labelNames = (number) => getIssueRecord(number).labels.map((label) => label.name);
+  client.commentBodies = (number) => (comments.get(Number(number)) || []).map((comment) => comment.body);
+  return client;
+}
+
+module.exports = {
+  WRITE_METHODS,
+  FORBIDDEN_METHODS,
+  createFakeClient,
+};

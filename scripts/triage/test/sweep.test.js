@@ -1,0 +1,173 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const {
+  DEMOTE_AFTER_DAYS,
+  selectSweepItems,
+  findNeedsReproLabeledAt,
+  ageInDays,
+  runSweep,
+} = require('../sweep');
+const { createFakeClient } = require('./helpers/fake-client');
+
+const NOW = new Date('2026-11-28T12:00:00.000Z');
+
+function issue(number, createdAt, labels, extra) {
+  return {
+    number,
+    title: `issue ${number}`,
+    created_at: createdAt,
+    labels,
+    ...(extra || {}),
+  };
+}
+
+test('selection caps at max-items, oldest-first', () => {
+  const issues = Array.from({ length: 30 }, (_, index) => issue(
+    200 + index,
+    new Date(Date.UTC(2026, 0, 1 + index)).toISOString(),
+    ['needs triage'],
+  ));
+
+  assert.deepEqual(selectSweepItems(issues, 10).map((item) => item.number), [
+    200, 201, 202, 203, 204, 205, 206, 207, 208, 209,
+  ]);
+  assert.equal(selectSweepItems(issues, 25).length, 25);
+  assert.equal(selectSweepItems(issues, 100).length, 25, 'hard cap is 25');
+  assert.equal(selectSweepItems(issues).length, 25, 'default is 25');
+  assert.equal(selectSweepItems(issues, 0).length, 0);
+});
+
+test('selection ignores pull requests and non-triage issues', () => {
+  const issues = [
+    issue(1, '2026-01-01T00:00:00Z', ['needs triage']),
+    issue(2, '2026-01-02T00:00:00Z', ['needs triage'], { pull_request: { url: 'x' } }),
+    issue(3, '2026-01-03T00:00:00Z', ['bug']),
+    issue(4, '2026-01-04T00:00:00Z', ['needs repro']),
+    issue(5, '2026-01-05T00:00:00Z', [], { state: 'closed' }),
+  ];
+  assert.deepEqual(selectSweepItems(issues, 10).map((item) => item.number), [1, 4]);
+});
+
+test('needs-repro label timestamp comes from the latest label event', () => {
+  assert.equal(findNeedsReproLabeledAt([
+    { event: 'labeled', label: { name: 'needs repro' }, created_at: '2026-11-01T00:00:00Z' },
+  ]), '2026-11-01T00:00:00Z');
+
+  assert.equal(findNeedsReproLabeledAt([
+    { event: 'labeled', label: { name: 'needs repro' }, created_at: '2026-11-01T00:00:00Z' },
+    { event: 'labeled', label: { name: 'needs repro' }, created_at: '2026-11-10T00:00:00Z' },
+  ]), '2026-11-10T00:00:00Z');
+
+  assert.equal(findNeedsReproLabeledAt([
+    { event: 'labeled', label: { name: 'needs repro' }, created_at: '2026-11-01T00:00:00Z' },
+    { event: 'unlabeled', label: { name: 'needs repro' }, created_at: '2026-11-05T00:00:00Z' },
+  ]), null);
+
+  assert.equal(findNeedsReproLabeledAt([]), null);
+  assert.equal(findNeedsReproLabeledAt(undefined), null);
+});
+
+test('ageInDays is exact enough for the 14-day boundary', () => {
+  assert.equal(ageInDays('2026-11-14T12:00:00Z', NOW), DEMOTE_AFTER_DAYS);
+  assert.ok(ageInDays('2026-11-15T12:00:00Z', NOW) < DEMOTE_AFTER_DAYS);
+  assert.equal(ageInDays('not-a-date', NOW), null);
+});
+
+test('sweep demotes needs repro older than 14 days to needs triage', async () => {
+  const client = createFakeClient({
+    issues: [
+      issue(1, '2026-10-01T00:00:00Z', ['needs repro', 'needs-human']),
+      issue(2, '2026-10-02T00:00:00Z', ['needs repro']),
+      issue(3, '2026-10-03T00:00:00Z', ['needs triage']),
+    ],
+    timeline: {
+      1: [{ event: 'labeled', label: { name: 'needs repro' }, created_at: '2026-11-01T00:00:00Z' }],
+      2: [{ event: 'labeled', label: { name: 'needs repro' }, created_at: '2026-11-20T00:00:00Z' }],
+    },
+  });
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.inspected, 3);
+  assert.equal(result.demoted, 1);
+  assert.equal(result.actions.find((action) => action.number === 1).action, 'demoted');
+  assert.equal(result.actions.find((action) => action.number === 2).action, 'kept');
+
+  assert.ok(client.labelNames(1).includes('needs triage'));
+  assert.ok(!client.labelNames(1).includes('needs repro'));
+  assert.ok(client.labelNames(1).includes('needs-human'), 'unrelated labels survive');
+  assert.ok(client.labelNames(2).includes('needs repro'));
+
+  const writes = client.calls
+    .filter((call) => call.method === 'addLabels' || call.method === 'removeLabel')
+    .map((call) => call.method);
+  assert.deepEqual(writes, ['addLabels', 'removeLabel'], 'add before remove');
+  assert.equal(client.forbiddenCalls().length, 0);
+});
+
+test('sweep dry-run writes nothing', async () => {
+  const client = createFakeClient({
+    issues: [issue(1, '2026-10-01T00:00:00Z', ['needs repro'])],
+    timeline: {
+      1: [{ event: 'labeled', label: { name: 'needs repro' }, created_at: '2026-11-01T00:00:00Z' }],
+    },
+  });
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW, dryRun: true });
+
+  assert.equal(result.dryRun, true);
+  assert.equal(result.demoted, 0);
+  assert.equal(result.actions[0].action, 'would-demote');
+  assert.equal(client.writeCalls().length, 0);
+  assert.ok(client.labelNames(1).includes('needs repro'));
+});
+
+test('sweep falls back to updated_at when the timeline is unavailable', async () => {
+  const client = createFakeClient({
+    issues: [issue(1, '2026-10-01T00:00:00Z', ['needs repro'])],
+    timeline: { 1: [] },
+  });
+  delete client.getIssueTimeline;
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW });
+  assert.equal(result.demoted, 1);
+  assert.equal(result.actions[0].ageBasis, 'updated-at');
+});
+
+test('sweep skips needs repro when no age evidence exists', async () => {
+  const client = {
+    repository: 'own/repo',
+    async listIssues() {
+      return [{ number: 1, state: 'open', labels: ['needs repro'], created_at: 'not-a-date' }];
+    },
+    async addLabels() {
+      throw new Error('must not write');
+    },
+    async removeLabel() {
+      throw new Error('must not write');
+    },
+  };
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW });
+  assert.equal(result.demoted, 0);
+  assert.equal(result.actions[0].action, 'skipped');
+  assert.equal(result.actions[0].reason, 'no-label-evidence');
+});
+
+test('sweep never closes an issue', async () => {
+  const client = createFakeClient({
+    issues: [issue(1, '2026-10-01T00:00:00Z', ['needs repro'])],
+    timeline: {
+      1: [{ event: 'labeled', label: { name: 'needs repro' }, created_at: '2026-10-01T00:00:00Z' }],
+    },
+  });
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW });
+  assert.ok(!client.calls.some((call) => /close|merge|ready/i.test(call.method)));
+  assert.ok(!result.actions.some((action) => action.action === 'closed'));
+  assert.equal(client.forbiddenCalls().length, 0);
+});

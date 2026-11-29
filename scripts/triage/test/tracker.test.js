@@ -1,0 +1,168 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { findTrackerIssue, upsertTracker, TRACKER_TITLE_PREFIX } = require('../tracker');
+const { buildTrackerBody, trackerMarker } = require('../markers');
+const { createFakeClient } = require('./helpers/fake-client');
+
+const NOW = new Date('2026-11-28T12:00:00.000Z');
+const MARKER = trackerMarker('ci.yml');
+
+test('marker lookup finds the existing tracker issue', async () => {
+  const client = createFakeClient({
+    searchResults: [{
+      number: 9,
+      title: 'CI tracker: ci.yml',
+      body: `${MARKER}\nold body`,
+      repository_url: 'https://api.github.com/repos/own/repo',
+    }],
+  });
+
+  const found = await findTrackerIssue({ client, workflow: 'ci.yml' });
+  assert.equal(found.number, 9);
+  assert.ok(client.calls.some((call) => call.method === 'searchIssues'));
+});
+
+test('marker lookup ignores a same-titled issue without the marker', async () => {
+  const client = createFakeClient({
+    searchResults: [{
+      number: 9,
+      title: `${TRACKER_TITLE_PREFIX}ci.yml`,
+      body: 'no marker here',
+    }],
+    issues: [{ number: 10, title: `${TRACKER_TITLE_PREFIX}ci.yml`, body: 'still no marker' }],
+  });
+
+  const found = await findTrackerIssue({ client, workflow: 'ci.yml' });
+  assert.equal(found, null);
+});
+
+test('an existing tracker is updated in place, never duplicated', async () => {
+  const client = createFakeClient({
+    issues: [{
+      number: 9,
+      title: 'CI tracker: ci.yml',
+      body: `${MARKER}\nold body`,
+    }],
+    searchResults: [{
+      number: 9,
+      title: 'CI tracker: ci.yml',
+      body: `${MARKER}\nold body`,
+    }],
+  });
+
+  const result = await upsertTracker({
+    client,
+    workflow: 'ci.yml',
+    runId: 77,
+    summary: 'main is red',
+    reasons: ['node --test failed'],
+    updatedAt: NOW,
+  });
+
+  assert.equal(result.action, 'updated');
+  assert.equal(result.number, 9);
+  assert.ok(!client.calls.some((call) => call.method === 'createIssue'));
+  const update = client.calls.find((call) => call.method === 'updateIssueBody');
+  assert.equal(update.args[0], 9);
+  assert.ok(update.args[1].startsWith(MARKER));
+  assert.match(update.args[1], /#77/);
+});
+
+test('a tracker is created only when no marker exists', async () => {
+  const client = createFakeClient({ searchResults: [] });
+
+  const result = await upsertTracker({
+    client,
+    workflow: 'ci.yml',
+    runId: 77,
+    summary: 'main is red',
+    reasons: [],
+    updatedAt: NOW,
+  });
+
+  assert.equal(result.action, 'created');
+  assert.equal(result.workflow, 'ci.yml');
+  const creates = client.calls.filter((call) => call.method === 'createIssue');
+  assert.equal(creates.length, 1);
+  assert.equal(creates[0].args[0].title, 'CI tracker: ci.yml');
+  assert.ok(creates[0].args[0].body.startsWith(MARKER));
+});
+
+test('an unchanged tracker body makes no writes', async () => {
+  const body = buildTrackerBody({
+    workflow: 'ci.yml',
+    runId: 77,
+    summary: 'main is red',
+    reasons: ['node --test failed'],
+    suspectedInjection: false,
+    updatedAt: NOW.toISOString(),
+  });
+  const client = createFakeClient({
+    searchResults: [{ number: 9, title: 'CI tracker: ci.yml', body }],
+  });
+
+  const result = await upsertTracker({
+    client,
+    workflow: 'ci.yml',
+    runId: 77,
+    summary: 'main is red',
+    reasons: ['node --test failed'],
+    updatedAt: NOW,
+  });
+
+  assert.equal(result.action, 'unchanged');
+  assert.equal(client.writeCalls().length, 0);
+});
+
+test('dry-run creates nothing and updates nothing', async () => {
+  const absent = createFakeClient({ searchResults: [] });
+  const absentResult = await upsertTracker({
+    client: absent,
+    workflow: 'ci.yml',
+    runId: 1,
+    summary: 's',
+    dryRun: true,
+    updatedAt: NOW,
+  });
+  assert.equal(absentResult.action, 'would-create');
+  assert.equal(absent.writeCalls().length, 0);
+
+  const existing = createFakeClient({
+    searchResults: [{ number: 9, title: 'CI tracker: ci.yml', body: `${MARKER}\nold` }],
+  });
+  const existingResult = await upsertTracker({
+    client: existing,
+    workflow: 'ci.yml',
+    runId: 2,
+    summary: 's',
+    dryRun: true,
+    updatedAt: NOW,
+  });
+  assert.equal(existingResult.action, 'would-update');
+  assert.equal(existing.writeCalls().length, 0);
+});
+
+test('workflow names are validated before any API call', async () => {
+  const client = createFakeClient({ searchResults: [] });
+  await assert.rejects(
+    () => upsertTracker({ client, workflow: 'bad-->name', runId: 1, summary: 's' }),
+    /workflow must be/,
+  );
+  assert.equal(client.calls.length, 0);
+});
+
+test('tracker.js never closes anything', () => {
+  assert.equal(typeof createFakeClient().closeIssue, 'function');
+  // The real module exposes only lookup and upsert.
+  const exported = require('../tracker');
+  assert.deepEqual(Object.keys(exported).sort(), [
+    'TRACKER_SCAN_MAX',
+    'TRACKER_SEARCH_MAX',
+    'TRACKER_TITLE_PREFIX',
+    'findTrackerIssue',
+    'upsertTracker',
+  ]);
+});

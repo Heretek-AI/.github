@@ -1,0 +1,370 @@
+'use strict';
+
+// Evidence collection. Read-only.
+//
+// Everything here is constructed field by field from API responses, so an
+// unexpected key in a GitHub payload cannot silently widen the bundle. Output
+// is bounded to MAX_BUNDLE_BYTES before it crosses the artifact boundary.
+
+const { derivePrSignals } = require('./pr-checks');
+
+const SCHEMA_VERSION = 1;
+const MAX_BUNDLE_BYTES = 60 * 1024;
+const MODES = Object.freeze(['issue', 'pr', 'ci', 'sweep']);
+const DEFAULT_MAX_ITEMS = 25;
+const MAX_SWEEP_ITEMS = 25;
+
+const LIMITS = Object.freeze({
+  body: 4000,
+  comment: 1000,
+  comments: 20,
+  files: 100,
+  jobs: 50,
+  steps: 20,
+  items: 25,
+  reasons: 10,
+});
+
+function assertPositiveInteger(value, name) {
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new TypeError(`${name} must be a positive integer`);
+  }
+  return value;
+}
+
+function assertRunId(runId) {
+  return assertPositiveInteger(runId, 'run_id');
+}
+
+function clampMaxItems(value, fallback) {
+  const base = Number.isInteger(value) && value >= 0 ? value : fallback;
+  return Math.max(0, Math.min(base, MAX_SWEEP_ITEMS));
+}
+
+function truncate(text, maxChars) {
+  if (typeof text !== 'string') return '';
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
+function normalizeLabels(labels) {
+  if (!Array.isArray(labels)) return [];
+  const names = [];
+  for (const label of labels) {
+    const name = typeof label === 'string' ? label : (label && typeof label.name === 'string' ? label.name : null);
+    if (name !== null && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+function isoString(value) {
+  if (typeof value === 'string') {
+    const time = new Date(value).getTime();
+    if (Number.isFinite(time)) return new Date(time).toISOString();
+    return '';
+  }
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString();
+  return '';
+}
+
+function byteLength(value) {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+function trimLargestArray(bundle) {
+  for (const key of ['comments', 'files', 'jobs', 'items', 'issues', 'steps']) {
+    const value = bundle[key];
+    if (Array.isArray(value) && value.length > 1) {
+      bundle[key] = value.slice(0, Math.max(1, Math.floor(value.length / 2)));
+      return true;
+    }
+  }
+  return false;
+}
+
+function truncateLongestString(node, minLength) {
+  let best = null;
+  const visit = (value, parent, key) => {
+    if (typeof value === 'string') {
+      if (value.length > (best ? best.value.length : 0)) best = { parent, key, value };
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (let index = 0; index < value.length; index += 1) visit(value[index], value, index);
+      return;
+    }
+    if (value && typeof value === 'object') {
+      for (const entryKey of Object.keys(value)) visit(value[entryKey], value, entryKey);
+    }
+  };
+  visit(node, null, null);
+  if (!best || best.value.length <= minLength) return false;
+  const nextLength = Math.max(minLength, Math.floor(best.value.length / 2));
+  best.parent[best.key] = `${best.value.slice(0, nextLength)}…`;
+  return true;
+}
+
+// Deterministically shrink the bundle until it fits the artifact budget.
+function enforceBundleLimit(bundle, maxBytes) {
+  const limit = Number.isInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_BUNDLE_BYTES;
+  if (byteLength(bundle) <= limit) return bundle;
+  bundle.truncated = true;
+  let iterations = 0;
+  while (byteLength(bundle) > limit && iterations < 500) {
+    iterations += 1;
+    if (!trimLargestArray(bundle)) {
+      if (!truncateLongestString(bundle, 64)) break;
+    }
+  }
+  if (byteLength(bundle) > limit) {
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      mode: bundle.mode,
+      repository: bundle.repository,
+      generatedAt: bundle.generatedAt,
+      truncated: true,
+      limitExceeded: true,
+    };
+  }
+  return bundle;
+}
+
+function pickRun(run) {
+  return {
+    id: run.id,
+    name: truncate(run.name, 200),
+    displayTitle: truncate(typeof run.display_title === 'string' ? run.display_title : '', 300),
+    path: truncate(run.path, 300),
+    event: truncate(run.event, 80),
+    status: truncate(run.status, 40),
+    conclusion: truncate(run.conclusion === null || run.conclusion === undefined ? '' : run.conclusion, 40),
+    headBranch: truncate(run.head_branch, 200),
+    headSha: truncate(run.head_sha, 64),
+    runAttempt: Number.isInteger(run.run_attempt) ? run.run_attempt : null,
+    createdAt: isoString(run.created_at),
+    updatedAt: isoString(run.updated_at),
+    htmlUrl: truncate(run.html_url, 500),
+  };
+}
+
+function pickJob(job) {
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  const failedSteps = steps
+    .filter((step) => step && step.conclusion !== 'success' && step.conclusion !== 'skipped')
+    .slice(0, LIMITS.steps)
+    .map((step) => ({
+      name: truncate(step.name, 200),
+      status: truncate(step.status, 40),
+      conclusion: truncate(step.conclusion === null || step.conclusion === undefined ? '' : step.conclusion, 40),
+    }));
+  return {
+    id: job.id,
+    name: truncate(job.name, 200),
+    status: truncate(job.status, 40),
+    conclusion: truncate(job.conclusion === null || job.conclusion === undefined ? '' : job.conclusion, 40),
+    startedAt: isoString(job.started_at),
+    completedAt: isoString(job.completed_at),
+    failedSteps,
+  };
+}
+
+async function collectIssue(client, number, now) {
+  const issueNumber = assertPositiveInteger(number, 'issue number');
+  const issue = await client.getIssue(issueNumber);
+  if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
+    throw new Error(`issue #${issueNumber} returned an invalid payload`);
+  }
+  const allComments = await client.listComments(issueNumber, {
+    max: LIMITS.comments * 2,
+    perPage: 100,
+  });
+  const list = Array.isArray(allComments) ? allComments : [];
+  const kept = list.slice(-LIMITS.comments);
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    mode: 'issue',
+    repository: client.repository,
+    generatedAt: isoString(now),
+    issue: {
+      number: issue.number,
+      title: truncate(issue.title, 300),
+      state: truncate(issue.state, 40),
+      author: truncate(issue.user && issue.user.login, 100),
+      createdAt: isoString(issue.created_at),
+      updatedAt: isoString(issue.updated_at),
+      labels: normalizeLabels(issue.labels),
+      body: truncate(issue.body, LIMITS.body),
+    },
+    comments: kept.map((comment) => ({
+      id: comment.id,
+      author: truncate(comment.user && comment.user.login, 100),
+      createdAt: isoString(comment.created_at),
+      body: truncate(comment.body, LIMITS.comment),
+    })),
+    commentCount: list.length,
+    omittedComments: Math.max(0, list.length - kept.length),
+  };
+}
+
+async function collectPull(client, number, now) {
+  const pullNumber = assertPositiveInteger(number, 'pull request number');
+  const pull = await client.getPull(pullNumber);
+  if (!pull || typeof pull !== 'object' || Array.isArray(pull)) {
+    throw new Error(`pull request #${pullNumber} returned an invalid payload`);
+  }
+  const allFiles = await client.listPullFiles(pullNumber, { max: LIMITS.files, perPage: 100 });
+  const files = (Array.isArray(allFiles) ? allFiles : []).slice(0, LIMITS.files).map((file) => ({
+    filename: truncate(file.filename, 500),
+    status: truncate(file.status, 40),
+    additions: Number.isFinite(file.additions) ? Math.max(0, Math.trunc(file.additions)) : 0,
+    deletions: Number.isFinite(file.deletions) ? Math.max(0, Math.trunc(file.deletions)) : 0,
+  }));
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    mode: 'pr',
+    repository: client.repository,
+    generatedAt: isoString(now),
+    pull: {
+      number: pull.number,
+      title: truncate(pull.title, 300),
+      state: truncate(pull.state, 40),
+      draft: pull.draft === true,
+      author: truncate(pull.user && pull.user.login, 100),
+      baseRef: truncate(pull.base && pull.base.ref, 200),
+      headRef: truncate(pull.head && pull.head.ref, 200),
+      additions: Number.isFinite(pull.additions) ? Math.max(0, Math.trunc(pull.additions)) : 0,
+      deletions: Number.isFinite(pull.deletions) ? Math.max(0, Math.trunc(pull.deletions)) : 0,
+      changedFiles: Number.isFinite(pull.changed_files) ? Math.max(0, Math.trunc(pull.changed_files)) : files.length,
+      body: truncate(pull.body, LIMITS.body),
+    },
+    files,
+    signals: derivePrSignals({ files }),
+  };
+}
+
+function repositoryNames(run) {
+  const names = [];
+  for (const container of [run.repository, run.head_repository]) {
+    if (container && typeof container.full_name === 'string' && container.full_name !== '') {
+      names.push(container.full_name);
+    }
+  }
+  return names;
+}
+
+async function collectCi(client, runId, now) {
+  const id = assertRunId(runId);
+  const run = await client.getWorkflowRun(id);
+  if (!run || typeof run !== 'object' || Array.isArray(run)) {
+    throw new Error(`workflow run ${id} returned an invalid payload`);
+  }
+  // A run is only ever addressed through the configured repository path. If the
+  // API still reports another repository, refuse rather than mix evidence.
+  for (const fullName of repositoryNames(run)) {
+    if (fullName !== client.repository) {
+      throw new Error(`run ${id} belongs to ${fullName}, not ${client.repository}`);
+    }
+  }
+  const jobs = await client.listRunJobs(id, { max: LIMITS.jobs, perPage: 100 });
+  const jobList = (Array.isArray(jobs) ? jobs : []).slice(0, LIMITS.jobs).map(pickJob);
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    mode: 'ci',
+    repository: client.repository,
+    generatedAt: isoString(now),
+    run: pickRun(run),
+    jobs: jobList,
+    failedJobs: jobList
+      .filter((job) => job.conclusion !== '' && job.conclusion !== 'success' && job.conclusion !== 'skipped')
+      .map((job) => ({
+        name: job.name,
+        conclusion: job.conclusion,
+        failedSteps: job.failedSteps,
+      })),
+    jobCount: jobList.length,
+  };
+}
+
+async function collectSweep(client, maxItems, now) {
+  const limit = clampMaxItems(maxItems, DEFAULT_MAX_ITEMS);
+  // The issues endpoint also returns pull requests, so fetch a little more than
+  // the requested cap and filter before slicing.
+  const issues = await client.listIssues({
+    state: 'open',
+    sort: 'created',
+    direction: 'asc',
+    max: Math.min(100, limit * 3),
+  });
+  const items = (Array.isArray(issues) ? issues : [])
+    .filter((issue) => issue && typeof issue === 'object' && !issue.pull_request)
+    .sort((left, right) => {
+      const leftTime = new Date(left.created_at).getTime();
+      const rightTime = new Date(right.created_at).getTime();
+      const safeLeft = Number.isFinite(leftTime) ? leftTime : Number.MAX_SAFE_INTEGER;
+      const safeRight = Number.isFinite(rightTime) ? rightTime : Number.MAX_SAFE_INTEGER;
+      if (safeLeft !== safeRight) return safeLeft - safeRight;
+      return (left.number || 0) - (right.number || 0);
+    })
+    .slice(0, limit)
+    .map((issue) => ({
+      number: issue.number,
+      title: truncate(issue.title, 300),
+      state: truncate(issue.state, 40),
+      author: truncate(issue.user && issue.user.login, 100),
+      createdAt: isoString(issue.created_at),
+      updatedAt: isoString(issue.updated_at),
+      labels: normalizeLabels(issue.labels),
+    }));
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    mode: 'sweep',
+    repository: client.repository,
+    generatedAt: isoString(now),
+    maxItems: limit,
+    items,
+  };
+}
+
+async function collectEvidence(input) {
+  const options = input || {};
+  const mode = options.mode;
+  if (!MODES.includes(mode)) {
+    throw new TypeError(`mode must be one of: ${MODES.join(', ')}`);
+  }
+  const client = options.client;
+  if (!client || typeof client.repository !== 'string') {
+    throw new TypeError('client with a repository is required');
+  }
+  if (!client.repository.includes('/')) {
+    throw new TypeError('client.repository must be "owner/name"');
+  }
+  const now = options.now === undefined ? new Date() : options.now;
+
+  let bundle;
+  const subjectNumber = options.number === undefined ? options.runId : options.number;
+  if (mode === 'issue') {
+    bundle = await collectIssue(client, subjectNumber, now);
+  } else if (mode === 'pr') {
+    bundle = await collectPull(client, subjectNumber, now);
+  } else if (mode === 'ci') {
+    bundle = await collectCi(client, options.runId, now);
+  } else {
+    bundle = await collectSweep(client, options.maxItems, now);
+  }
+  return enforceBundleLimit(bundle, options.maxBytes);
+}
+
+module.exports = {
+  SCHEMA_VERSION,
+  MAX_BUNDLE_BYTES,
+  MODES,
+  DEFAULT_MAX_ITEMS,
+  MAX_SWEEP_ITEMS,
+  LIMITS,
+  assertRunId,
+  clampMaxItems,
+  byteLength,
+  enforceBundleLimit,
+  collectEvidence,
+  collect: collectEvidence,
+};
