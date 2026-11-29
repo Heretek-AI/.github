@@ -34,7 +34,7 @@ uploaded JSON artifacts.
 | --- | --- | --- |
 | `collect` | untrusted input | Reads this repository's issues, pull requests and workflow runs through a read-only token and writes `.triage/inputs/evidence.json`. It never invokes a model. |
 | `review` | the agent | Reads the evidence artifact, treats it as data, and writes verdict JSON to `.triage/outputs/`. It holds no write-capable token, has no shell, and cannot call arbitrary network endpoints. |
-| `apply` | deterministic code | Downloads the verdicts, runs `cli.js validate` on each one, subject-binds it, and only then performs label, marker-comment and tracker writes. |
+| `apply` | deterministic code | Downloads the verdicts, runs `cli.js validate` on each one, subject-binds it, then calls `cli.js apply --kind <issue\|pr\|ci> --subject <N>` and only then performs label, marker-comment and tracker writes. |
 
 The trust boundary is enforced, not just documented:
 
@@ -53,6 +53,13 @@ The trust boundary is enforced, not just documented:
 - For a sweep, `apply` additionally checks that the verdict's target number was
   actually selected by `collect` before writing, so a verdict cannot retarget an
   unrelated issue.
+
+`apply` takes a required `--kind <issue|pr|ci>`; there is no default. The write
+channel is derived from the mode the workflow was called with, never from the
+verdict: `issue` and `sweep` map to `issue`, `pr` to `pr`, `ci` to `ci`, and an
+unset or unknown mode fails closed before any client call. `apply` refuses a
+verdict whose `subject.kind` disagrees with `--kind`, so a `ci` verdict can never
+be written through the issue/PR channel and vice versa.
 
 ### Job permissions
 
@@ -97,7 +104,7 @@ the `mode` input.
 | `issue` | `issues: [opened, edited, reopened]` | issue number | One verdict for the issue; label reconciliation and one marker comment |
 | `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | One agent verdict in `review` for same-repository pull requests; a fork pull request gets no verdict because the action declines it (`allow_fork_prs` defaults to `false`), leaving a red-but-empty check. In `apply` the verdict is validated first, then deterministic `area/*` labelling from changed paths runs (no model), then the verdict's labels and one marker comment are written |
 | `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | Collects the failing run and its jobs, then upserts exactly one rolling tracker issue per repository per workflow; no labels, no marker comment and no pull request linkage |
-| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | ignored | Deterministic backlog pass: selects at most 25 issues oldest-first and demotes stale `needs repro` issues |
+| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | ignored | Runs the same collect → review → apply pipeline as every other mode: collects up to 25 open issues oldest-first, the agent writes one verdict per collected item, and a deterministic `cli.js sweep` pass demotes stale `needs repro` issues before those verdicts are applied |
 
 Notes:
 
@@ -175,9 +182,14 @@ Reconciliation rules:
   repository per workflow (for example `ci.yml`). The first `ci` verdict for a
   workflow creates the tracker; later ones update it. Trackers are never
   auto-closed, and a stale tracker is closed only by a human.
-- Markers only count when the bot authored them: the comment/issue author must
-  match the pinned `bot_login` (or, without a pin, GitHub must report
-  `user.type == "Bot"`). A user who pre-comments a marker cannot hijack dedupe.
+- Markers only count when the bot authored them. Recognition requires the
+  comment/issue author to carry GitHub's `user.type == "Bot"` flag **and**, when
+  `bot_login` is pinned (the default), an exact login match with that pin. A
+  login match without `type == "Bot"`, or a missing type, is never accepted, so a
+  user who pre-comments a marker cannot hijack dedupe. `apply --bot-login`
+  rejects an empty or whitespace-only value as a usage error rather than
+  silently disabling the pin; when the pin is omitted entirely, only
+  `user.type == "Bot"` is required.
 - Evidence text is neutralised before rendering: HTML escaped, `@` mentions
   broken, Unicode bidi/zero-width characters stripped, markdown heading, link
   and image syntax escaped.
@@ -186,22 +198,43 @@ Reconciliation rules:
 
 ## Sweep policy
 
-The daily `sweep` run is deterministic and does not call a model:
+The daily `sweep` run is **not** model-free. The `schedule` trigger starts the
+same `collect` → `review` → `apply` pipeline as every other mode, and the
+`review` job has no sweep exclusion, so the agent reads the collected items and
+writes one verdict per item. Those verdicts are validated and applied through
+the normal `--kind issue` path, which means a sweep can add labels and the
+rolling marker comment to the issues it reviewed.
 
-- At most `max_items` issues are inspected, hard-capped at 25.
-- Selection is oldest-first, tie-broken by issue number, and only open issues
-  carrying `needs triage` or `needs repro` are candidates. Pull requests are
-  never selected.
-- `needs repro` candidates are fetched by label and given their own share of the
-  budget, so a large backlog of older `needs triage` issues cannot starve the
-  demotion pass.
-- An issue labeled `needs repro` for **14 days** or more is demoted: `needs triage`
-  is added first, then `needs repro` is removed, so the issue is never left
-  without a state label. The clock starts at the most recent `labeled` event for
-  `needs repro`, falling back to `updated_at` and then `created_at` when the
-  timeline is unavailable.
+The deterministic part is a **separate** pass: `cli.js sweep` runs in `apply`
+before the verdicts and demotes stale `needs repro` issues. It never closes
+anything.
+
+- **Demotion:** an issue labeled `needs repro` for **14 days** or more is
+  demoted: `needs triage` is added first, then `needs repro` is removed, so the
+  issue is never left without a state label. The clock starts at the most recent
+  `labeled` event for `needs repro`, falling back to `updated_at` and then
+  `created_at` when the timeline is unavailable. If the bounded timeline budget
+  is exhausted before the label event is found, the age is unknown and the issue
+  is skipped rather than demoted using `updated_at`.
 - The sweep **never closes an issue**. There is no close path in `sweep.js`.
 - `dry_run` reports `would-demote` without writing.
+
+Selection differs between the two halves:
+
+- The **demotion pass** (`selectSweepItems`) is label-aware and bounded: at most
+  `max_items` issues, hard-capped at 25. `needs repro` candidates are fetched by
+  label and given their own reserve of the budget, so a large backlog of older
+  `needs triage` issues cannot starve demotion; the remaining budget is filled
+  with `needs triage` issues. Selection is oldest-first, tie-broken by issue
+  number, and pull requests are never selected.
+- The **items the agent reviews** come from `collectSweep`, which currently
+  applies **no label filter**: it lists this repository's open issues
+  oldest-first (at most `max_items`, hard-capped at 25), drops pull requests, and
+  returns the rest as `items` whatever their labels. The daily sweep therefore
+  considers the oldest open issues rather than only `needs triage` ones, and an
+  unlabelled issue is a candidate like any other. Narrowing `collectSweep` to a
+  label filter is a follow-up; this document describes the behaviour that exists
+  today.
 
 ## LLM configuration
 
