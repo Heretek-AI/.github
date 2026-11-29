@@ -34,7 +34,7 @@ uploaded JSON artifacts.
 | --- | --- | --- |
 | `collect` | untrusted input | Reads this repository's issues, pull requests and workflow runs through a read-only token and writes `.triage/inputs/evidence.json`. It never invokes a model. |
 | `review` | the agent | Reads the evidence artifact, treats it as data, and writes verdict JSON to `.triage/outputs/`. It holds no write-capable token, has no shell, and cannot call arbitrary network endpoints. |
-| `apply` | deterministic code | Downloads the verdicts and `evidence.json`, runs `cli.js validate` on each verdict and refuses the run when no verdict exists, runs the deterministic `prlabels`/`sweep` passes (which write before any verdict is applied), subject-binds each verdict against the evidence, then calls `cli.js apply --kind <issue\|pr\|ci> --subject <N>` to write the verdict's labels, marker comment and tracker. |
+| `apply` | deterministic code | For a non-empty review, downloads the verdicts and `evidence.json`, requires at least one verdict file (a missing verdict fails the run), validates each verdict with `cli.js validate`, runs the deterministic `prlabels`/`sweep` passes before applying verdicts, subject-binds each verdict against the evidence, then calls `cli.js apply --kind <issue\|pr\|ci> --subject <N>` to write the verdict's labels, marker comment and tracker. For an empty sweep (`item_count == '0'`), `review` and the Download verdicts / Validate verdicts / Apply verdicts steps are skipped, but `apply` still runs the deterministic `cli.js sweep` demotion pass. |
 
 The trust boundary is enforced, not just documented:
 
@@ -108,7 +108,7 @@ the `mode` input.
 | `issue` | `issues: [opened, edited, reopened]` | issue number | One verdict for the issue; label reconciliation and one marker comment |
 | `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | One agent verdict in `review` for same-repository pull requests; a fork pull request gets no verdict because the action declines it (`allow_fork_prs` defaults to `false`), leaving a red-but-empty check. In `apply` the verdict is validated first, then deterministic `area/*` labelling from changed paths runs (no model), then the verdict's labels and one marker comment are written |
 | `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | Collects the failing run and its jobs, then upserts the rolling tracker issue for that repository and workflow; no labels, no marker comment and no pull request linkage |
-| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | unused (validated if supplied) | Runs the same collect → review → apply pipeline as every other mode: collects up to 25 open issues oldest-first, the prompt asks the agent for one verdict per collected item (the workflow only requires at least one verdict file), and a deterministic `cli.js sweep` pass demotes stale `needs repro` issues before those verdicts are applied |
+| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | unused (validated if supplied) | Collects up to 25 open issues oldest-first. For a non-empty window, `review` asks the agent for one verdict per collected item and at least one verdict file is required; validated verdicts are applied through `--kind issue`. For an empty window (`item_count == '0'`), `review` and all verdict steps are skipped, while `apply` still runs the deterministic `cli.js sweep` pass to demote stale `needs repro` issues |
 
 Notes:
 
@@ -183,15 +183,17 @@ Reconciliation rules:
 ## Markers, idempotency and CI trackers
 
 - `<!-- teamwork:triage -->` — one rolling triage comment per issue or pull
-  request. Re-runs update it in place instead of adding a comment, within the
-  window the bounded lookup can reach: `apply` reads the issue's comment count,
-  starts at the last page and scans backwards over at most the newest 600
-  comments (six pages of 100). A marker older than that window is not found, so
-  a re-run on a very long thread creates a new comment instead of updating the
-  old one. When the declared count is not an integer the lookup falls back to
-  the same bounded scan in the oldest-first direction. The lookup costs at most
-  six GETs when no marker is found and one GET when the marker is on the last
-  page.
+  request. Re-runs update it in place instead of adding a comment when it falls
+  within the bounded lookup window: `apply` reads the issue's declared comment
+  count, starts at the last page and scans backwards over at most six pages of
+  100, covering between 501 and 600 of the most recent comments depending on
+  page alignment. For example, with 995 comments, the 600th-newest is on page 4
+  and is missed. On this declared-count newest-page path, a marker older than
+  the reachable window is not found, so a re-run on a very long thread can create
+  a new comment instead of updating the old one. When the declared count is not
+  an integer, the lookup falls back to the same bounded scan in the oldest-first
+  direction. The lookup costs at most six GETs when no marker is found and one
+  GET when the marker is on the last page.
 - `<!-- teamwork:ci-tracker:<workflow> -->` — one rolling tracker per
   repository per workflow (for example `ci.yml`), identified by the marker. The
   first `ci` verdict for a workflow creates the tracker; later ones update it.
@@ -214,13 +216,16 @@ Reconciliation rules:
 
 ## Sweep policy
 
-The daily `sweep` run is **not** model-free. The `schedule` trigger starts the
-same `collect` → `review` → `apply` pipeline as every other mode, and the
-`review` job has no sweep exclusion, so the prompt asks the agent to read the
-collected items and write one verdict per item; the workflow only enforces that
-at least one verdict file exists. Those verdicts are validated and applied
-through the normal `--kind issue` path, which means a sweep can add labels and
-the rolling marker comment to the issues it reviewed.
+The daily `sweep` run is **not** model-free. The `schedule` trigger uses the
+same three-job structure, with one empty-window exception. When `collect`
+returns at least one item, `review` asks the agent to read the collected items
+and write one verdict per item; the workflow requires at least one verdict file.
+If no verdict file is produced, `review` fails, and malformed verdicts fail
+validation and are never applied. Valid verdicts are applied through the normal
+`--kind issue` path, which means a non-empty sweep can add labels and the rolling
+marker comment to the issues it reviewed. When `collect` returns zero items,
+`review` and the Download verdicts / Validate verdicts / Apply verdicts steps are
+skipped, but `apply` still runs the deterministic `cli.js sweep` demotion pass.
 
 The deterministic part is a **separate** pass: `cli.js sweep` runs in `apply`
 before the verdicts and demotes stale `needs repro` issues. It never closes
@@ -401,12 +406,15 @@ runtime requirement is Node 20+), uses `node:test` only, and touches no network.
   guard on the slash-command job therefore keys on the `chore(org-sync)` title
   prefix, which is the organization's automation convention. A human PR that
   starts with that exact prefix would be skipped; anything else is triaged.
-- **The rolling triage comment lookup is windowed.** `apply` reads the issue's
-  comment count, starts at the last page and scans backwards over at most six
-  pages (600 comments). On a thread whose triage marker is older than the newest
-  600 comments the marker is not found, so the run creates a new comment: a
-  duplicate can occur on a very long thread. The window is what keeps the
-  lookup's request cost bounded at six GETs per apply.
+- **The rolling triage comment lookup is windowed.** With a declared integer
+  comment count, `apply` starts at the last page and scans backwards over at most
+  six pages, covering between 501 and 600 of the most recent comments depending
+  on page alignment. On this declared-count newest-page path, a marker older
+  than the reachable window is not found, so the run can create a new comment and
+  a duplicate can occur on a very long thread. The lookup costs at most six GETs
+  when no marker is found and one GET when the marker is on the last page. When
+  the declared count is not an integer, the lookup instead uses the bounded
+  oldest-first scan.
 - **Demotion is not immediate.** A `needs repro` issue waits the full 14 days
   before it is demoted, and the sweep inspects at most 25 items per daily run.
   A non-stale `needs repro` issue can therefore sit for up to 14 days even when
