@@ -17,11 +17,24 @@ name: Triage
 # job is later changed to write with a GitHub App token.
 #
 # Routes:
-#   issues            -> mode issue  (issue number)
+#   issues            -> mode issue  (issue number; `opened` only)
 #   pull_request_target -> mode pr   (base-only checkout; never PR code)
 #   workflow_run      -> mode ci     (failed or cancelled run)
 #   issue_comment     -> mode pr/issue for a `/triage` slash command
 #   schedule          -> mode sweep  (daily, oldest-first backlog)
+#
+# Fork pull requests: the reusable workflow's review job runs
+# anthropics/claude-code-action with its default `allow_fork_prs: false`, so
+# for a `pull_request_target` opened from a fork the action declines to run.
+# The `pr` check is therefore red but performs no triage for fork PRs; it is
+# meaningful only for same-repository PRs, whose action token belongs to the
+# base repository. This is deliberate, not a missing configuration.
+#
+# Burst bound: `issues` listens to `opened` only (edits do not re-trigger a
+# metered LLM run), and the workflow-wide `concurrency` group below allows one
+# running plus at most one queued triage run for the repository. A burst of new
+# issues cannot fan out into N concurrent 20-minute agent runs; the newest
+# pending run replaces an older pending one because cancel-in-progress is false.
 #
 # The reusable workflow collects evidence, asks the LLM for schema-shaped
 # verdicts, and applies only validated label/comment/tracker writes. Automated
@@ -30,9 +43,9 @@ name: Triage
 # LLM_API_KEY must be an Anthropic-compatible endpoint key (see the reusable
 # workflow header) and must be scoped to public repositories.
 
-on: # zizmor: ignore[dangerous-triggers] pull_request_target and workflow_run are required routing triggers; the reusable workflow never checks out PR code and the review job holds no write token.
+on: # zizmor: ignore[dangerous-triggers] pull_request_target and workflow_run are required routing triggers; the reusable workflow never checks out PR code and the review job holds only a read-only contents: read token.
   issues:
-    types: [opened, edited, reopened]
+    types: [opened]
 
   # Base-branch context only: the reusable workflow never checks out the pull
   # request head, so fork code is never executed. PR review stays in ocr.yml.
@@ -62,6 +75,15 @@ on: # zizmor: ignore[dangerous-triggers] pull_request_target and workflow_run ar
 
 permissions:
   contents: read
+
+# One running plus at most one queued triage run for the whole repository, with
+# cancel-in-progress false: a burst of triggers (for example many new issues at
+# once) queues a single newest run instead of fanning out into N concurrent
+# metered agent runs. The reusable workflow keeps its own per-subject group;
+# that only serialises within this bound.
+concurrency:
+  group: triage-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
   issue:

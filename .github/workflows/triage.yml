@@ -7,9 +7,12 @@ name: Triage
 #            but this repository's issues, pull requests and workflow runs) and
 #            uploads it as a bounded JSON artifact.
 #   review   is the only job that talks to an LLM. It holds `contents: read`
-#            only and receives no write-capable token. It reads the evidence
-#            artifact and writes schema-shaped verdict JSON to a second
-#            artifact. It never writes to GitHub.
+#            only. GitHub requires the Claude Code action to be given a token,
+#            so it receives this job's `github.token`: a read-only token scoped
+#            to `contents: read` with no write scope at all. The agent can read
+#            repository context and local files but cannot write to GitHub. It
+#            reads the evidence artifact and writes schema-shaped verdict JSON
+#            to a second artifact.
 #   apply    downloads both artifacts, validates every verdict with
 #            `cli.js validate` and only then performs label, marker-comment and
 #            rolling-tracker writes.
@@ -207,14 +210,16 @@ jobs:
           ANTHROPIC_MODEL: ${{ vars.LLM_MODEL }}
         with:
           anthropic_api_key: ${{ secrets.LLM_API_KEY }}
-          # Read-only workflow token; the job has no write scope to lend.
+          # Read-only workflow token (contents: read only). The action requires
+          # a token to read its repository context; this one carries no write
+          # scope, so the agent cannot write to GitHub.
           github_token: ${{ github.token }}
           # The action only accepts a username list or `*` here. A list would
           # exclude exactly the arbitrary issue and pull request authors triage
           # exists for, so keep the wildcard: this job has a read-only token
           # (contents: read), the agent has no shell (Read/Write/Glob/Grep only),
-          # it writes nothing but local verdict JSON, and apply re-validates and
-          # subject-binds every verdict before any GitHub write.
+          # it writes nothing but local verdict JSON, and apply re-validates,
+          # kind-binds and subject-binds every verdict before any GitHub write.
           allowed_non_write_users: "*"
           use_sticky_comment: false
           track_progress: false
@@ -376,33 +381,111 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          args=()
+
+          # The mode, never the verdict, decides which write channel may be
+          # used. `apply` requires --kind and refuses a verdict whose
+          # subject.kind disagrees, so a `ci` verdict can never be applied in
+          # `issue`, `pr` or `sweep` mode (and vice versa). An unset or unknown
+          # mode fails closed here as well; do not rely on the collect-time
+          # validation alone.
+          case "${MODE:-}" in
+            issue|sweep) KIND='issue' ;;
+            pr) KIND='pr' ;;
+            ci) KIND='ci' ;;
+            *)
+              echo "::error::refusing to apply verdicts for unsupported or missing mode '${MODE:-}'"
+              exit 1
+              ;;
+          esac
+
+          # One binder per verdict, run before any client call. It enforces the
+          # parts of subject binding the CLI cannot see because it has no access
+          # to the collected evidence: sweep membership and the ci run path.
+          # Everything else -- schema, kind and the triggering number -- is
+          # re-checked by `apply`, which also refuses a kind that does not match
+          # --kind.
+          bind_subject() {
+            node - "$1" "$2" "$3" "$4" <<'NODE'
+          const fs = require('node:fs');
+
+          const [verdictPath, evidencePath, mode, rawRunId] = process.argv.slice(2);
+
+          function fail(message) {
+            console.error(`::error file=${verdictPath}::${message}`);
+            process.exit(1);
+          }
+
+          const expectedKind = mode === 'pr' ? 'pr' : (mode === 'ci' ? 'ci' : 'issue');
+          const runId = /^[1-9][0-9]*$/.test(rawRunId) ? Number(rawRunId) : null;
+          if (mode !== 'sweep' && runId === null) {
+            fail(`mode ${mode} requires a positive run_id`);
+          }
+
+          let verdict;
+          let evidence;
+          try {
+            verdict = JSON.parse(fs.readFileSync(verdictPath, 'utf8'));
+            evidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'));
+          } catch (error) {
+            fail(`cannot read verdict or evidence: ${error.message}`);
+          }
+
+          if (!evidence || evidence.mode !== mode) {
+            fail(`collected evidence is for mode '${evidence && evidence.mode}', not '${mode}'`);
+          }
+
+          const subject = verdict && verdict.subject;
+          if (!subject || subject.kind !== expectedKind) {
+            fail(`verdict subject.kind must be '${expectedKind}' for mode '${mode}', got '${subject && subject.kind}'`);
+          }
+
+          if (mode === 'ci') {
+            const run = evidence && evidence.run;
+            if (!run || !Number.isInteger(run.id) || run.id <= 0) {
+              fail('collected evidence has no workflow run to bind');
+            }
+            if (run.id !== runId) {
+              fail(`collected evidence is run ${run.id}, not the triggering run ${runId}`);
+            }
+            if (subject.runId !== run.id) {
+              fail(`verdict targets run ${subject.runId}, not the triggering run ${run.id}`);
+            }
+            if (typeof run.path !== 'string' || run.path.trim() === '') {
+              fail('collected evidence has no run.path; cannot bind the workflow name');
+            }
+            const basename = run.path.split(/[\\/]/).pop();
+            if (!basename) {
+              fail('collected run.path has no basename; cannot bind the workflow name');
+            }
+            const expectedWorkflow = basename.replace(/[^A-Za-z0-9._-]/g, '-');
+            if (subject.workflow !== expectedWorkflow) {
+              fail(`verdict workflow '${subject.workflow}' does not match the collected run.path, expected '${expectedWorkflow}'`);
+            }
+            process.stdout.write(String(run.id));
+          } else {
+            if (!Number.isInteger(subject.number) || subject.number <= 0) {
+              fail(`verdict subject.number must be a positive integer for mode ${mode}`);
+            }
+            if (mode === 'sweep') {
+              const items = Array.isArray(evidence && evidence.items) ? evidence.items : [];
+              if (!items.some((item) => item && item.number === subject.number)) {
+                fail(`verdict targets #${subject.number}, which collect did not select for this sweep`);
+              }
+            } else if (subject.number !== runId) {
+              fail(`verdict targets #${subject.number}, not the triggering #${runId}`);
+            }
+            process.stdout.write(String(subject.number));
+          }
+          NODE
+          }
+
+          args=(--kind "$KIND")
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi
+
           for file in .triage/validated/*.json; do
-            subject="$RUN_ID"
-            if [ "$MODE" = "sweep" ]; then
-              # A sweep has no single triggering subject, so bind each verdict to
-              # a number collect actually selected rather than to the verdict's
-              # own claim.
-              subject="$(node -e '
-                const fs = require("node:fs");
-                const verdict = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-                const evidence = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-                const target = verdict.subject.kind === "ci"
-                  ? verdict.subject.runId
-                  : verdict.subject.number;
-                const items = Array.isArray(evidence.items) ? evidence.items : [];
-                if (!items.some((item) => item && item.number === target)) {
-                  console.error("::error::" + process.argv[1] + " targets " + target + ", which collect did not select");
-                  process.exit(1);
-                }
-                process.stdout.write(String(target));
-              ' "$file" .triage/inputs/evidence.json)"
-            fi
-            # `--subject` binds the verdict to the triggering issue/PR number (or
-            # CI run id); `apply` refuses a mismatch before any client call.
+            subject="$(bind_subject "$file" .triage/inputs/evidence.json "$MODE" "$RUN_ID")"
             node .teamwork/scripts/triage/cli.js apply \
               --in "$file" --subject "$subject" --bot-login "$BOT_LOGIN" "${args[@]}"
           done
