@@ -95,7 +95,7 @@ the `mode` input.
 | Mode | Caller event | `run_id` | What happens |
 | --- | --- | --- | --- |
 | `issue` | `issues: [opened, edited, reopened]` | issue number | One verdict for the issue; label reconciliation and one marker comment |
-| `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | One agent verdict in `review`; in `apply` the verdict is validated first, then deterministic `area/*` labelling from changed paths runs (no model), then the verdict's labels and one marker comment are written |
+| `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | One agent verdict in `review` for same-repository pull requests; a fork pull request gets no verdict because the action declines it (`allow_fork_prs` defaults to `false`), leaving a red-but-empty check. In `apply` the verdict is validated first, then deterministic `area/*` labelling from changed paths runs (no model), then the verdict's labels and one marker comment are written |
 | `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | Collects the failing run and its jobs, then upserts exactly one rolling tracker issue per repository per workflow; no labels, no marker comment and no pull request linkage |
 | `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | ignored | Deterministic backlog pass: selects at most 25 issues oldest-first and demotes stale `needs repro` issues |
 
@@ -104,6 +104,17 @@ Notes:
 - `pull_request_target` is used deliberately: `review` checks out the pull
   request's **base** commit (or the default branch) and never the head, so fork
   code is never executed. There is no `pull_request` trigger.
+- Fork pull requests are skipped by the agent. `anthropics/claude-code-action`
+  defaults `allow_fork_prs` to `false` at the pinned v1.0.290, so for a
+  `pull_request_target` opened from a fork the action declines to run before it
+  checks anything out. No verdict is produced and the `pr` check is
+  red-but-empty; a verdict appears only when triage runs from a trusted
+  same-repository context, such as a branch in the base repository. This is
+  deliberate, not a missing configuration.
+- `issues` listens to `edited` as well as `opened` and `reopened`: an edit is
+  how a reporter supplies a reproduction after an issue was labelled
+  `needs repro`, and the daily sweep ships no issue bodies, so an edit is the
+  only path that re-triages such an issue.
 - `workflow_run` cannot filter "all workflows", so the template lists the
   repository's workflows by name (`CI`, `Code Quality`, `Hygiene`,
   `OpenCodeReview`, `Semgrep SAST`, `Security Scan`, `Secfoo Security Audit`)
@@ -289,6 +300,14 @@ runtime requirement is Node 20+), uses `node:test` only, and touches no network.
   re-validated and subject-bound), but on a public repository it still spends
   model tokens per push. Bound this — a dedicated bot account, a narrower event
   set, or a per-actor rate limit — before fleet-wide rollout.
+- **Fork pull requests get no agent verdict.** `anthropics/claude-code-action`
+  defaults `allow_fork_prs` to `false` at the pinned v1.0.290, so for a
+  `pull_request_target` opened from a fork the action declines to run and no
+  verdict reaches `apply`. The `pr` check therefore surfaces as red-but-empty
+  for fork pull requests, and the bounded-run statement above applies only to
+  same-repository pull requests. A fork pull request becomes triageable only
+  when a maintainer reruns it from a trusted context, such as a branch in the
+  base repository.
 - **`issue_comment` cannot see the PR head ref.** The `chore/sync-org-standards`
   guard on the slash-command job therefore keys on the `chore(org-sync)` title
   prefix, which is the organization's automation convention. A human PR that
