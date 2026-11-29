@@ -33,9 +33,11 @@ name: Triage
 # Burst bound: `issues` deliberately includes `edited` and `reopened` as well as
 # `opened` so that a reporter can supply a reproduction on an issue triage
 # labelled `needs repro` and get it re-triaged, and so a reopened issue is
-# re-examined. That is the ONLY path that can re-triage a `needs repro` issue:
-# the daily sweep ships no issue bodies or comments, so it cannot see such an
-# edit. Fan-out is bounded by the workflow-wide `concurrency` group below rather
+# re-examined. An edit (or reopening) lets a reporter supply a reproduction
+# without maintainer involvement; the `/triage` slash command is the other
+# re-triage path, and it requires a maintainer. The daily sweep ships no issue
+# bodies or comments, so it cannot see such an edit. Fan-out is bounded by the
+# workflow-wide `concurrency` group below rather
 # than by narrowing the event list: it allows one running plus at most one
 # queued triage run for the repository, so a burst of triggers cannot fan out
 # into N concurrent 20-minute agent runs; the newest pending run replaces an
