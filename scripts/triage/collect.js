@@ -128,7 +128,7 @@ function enforceBundleLimit(bundle, maxBytes) {
     }
   }
   if (byteLength(bundle) > limit) {
-    return {
+    const fallback = {
       schemaVersion: SCHEMA_VERSION,
       mode: bundle.mode,
       repository: bundle.repository,
@@ -136,6 +136,10 @@ function enforceBundleLimit(bundle, maxBytes) {
       truncated: true,
       limitExceeded: true,
     };
+    // Even the emergency byte-budget fallback remains a sweep evidence result,
+    // so preserve whether the raw-row page scan itself reached its cap.
+    if (bundle.mode === 'sweep') fallback.scanCapped = bundle.scanCapped === true;
+    return fallback;
   }
   return bundle;
 }
@@ -341,6 +345,7 @@ async function collectSweep(client, maxItems, now) {
       generatedAt: isoString(now),
       maxItems: 0,
       items: [],
+      scanCapped: false,
     };
   }
   // The issues endpoint also returns pull requests. Filter them out page by
@@ -349,6 +354,7 @@ async function collectSweep(client, maxItems, now) {
   // report an empty backlog.
   const collected = [];
   const seen = new Set();
+  let scanCapped = false;
   for (let page = 1; page <= SWEEP_MAX_PAGES; page += 1) {
     if (collected.length >= limit) break;
     const batch = await client.listIssues({
@@ -370,6 +376,9 @@ async function collectSweep(client, maxItems, now) {
     }
     // A short page is the end of the backlog; further pages would be empty.
     if (rows.length < SWEEP_PAGE_SIZE) break;
+    // Only a full final page at the hard page budget can hide more raw rows.
+    // Reaching the real-issue item limit is normal completion, not a capped scan.
+    if (page === SWEEP_MAX_PAGES && collected.length < limit) scanCapped = true;
   }
   const items = collected
     .sort((left, right) => {
@@ -397,6 +406,7 @@ async function collectSweep(client, maxItems, now) {
     generatedAt: isoString(now),
     maxItems: limit,
     items,
+    scanCapped,
   };
 }
 

@@ -240,7 +240,7 @@ test('sweep dry-run writes nothing', async () => {
 
 test('sweep falls back to updated_at when the timeline is unavailable', async () => {
   const client = createFakeClient({
-    issues: [issue(1, '2026-10-01T00:00:00Z', ['needs repro'])],
+    issues: [issue(1, '2026-09-01T00:00:00Z', ['needs repro'], { updated_at: '2026-10-01T00:00:00Z' })],
     timeline: { 1: [] },
   });
   delete client.getIssueTimeline;
@@ -252,7 +252,7 @@ test('sweep falls back to updated_at when the timeline is unavailable', async ()
 
 test('sweep falls back to updated_at when the timeline request fails', async () => {
   const client = createFakeClient({
-    issues: [issue(1, '2026-10-01T00:00:00Z', ['needs repro'])],
+    issues: [issue(1, '2026-09-01T00:00:00Z', ['needs repro'], { updated_at: '2026-10-01T00:00:00Z' })],
   });
   client.getIssueTimeline = async () => {
     throw new Error('timeline unavailable');
@@ -288,24 +288,20 @@ test('a complete timeline without a needs-repro event is unknown, not updated_at
   assert.equal(client.writeCalls().length, 0);
 });
 
-test('sweep skips needs repro when no age evidence exists', async () => {
-  const client = {
-    repository: 'own/repo',
-    async listIssues() {
-      return [{ number: 1, state: 'open', labels: ['needs repro'], created_at: 'not-a-date' }];
-    },
-    async addLabels() {
-      throw new Error('must not write');
-    },
-    async removeLabel() {
-      throw new Error('must not write');
-    },
-  };
+test('sweep never uses issue creation age when the timeline and updated_at are unavailable', async () => {
+  const client = createFakeClient({
+    issues: [issue(1, '2020-01-01T00:00:00Z', ['needs repro'], { updated_at: 'not-a-date' })],
+  });
+  delete client.getIssueTimeline;
 
   const result = await runSweep({ client, maxItems: 10, now: NOW });
-  assert.equal(result.demoted, 0);
+
+  assert.equal(result.demoted, 0, 'an old issue must not satisfy the label-age requirement');
   assert.equal(result.actions[0].action, 'skipped');
   assert.equal(result.actions[0].reason, 'no-label-evidence');
+  assert.equal(client.writeCalls().length, 0);
+  assert.equal(client.labelNames(1).includes('needs repro'), true);
+  assert.equal(client.labelNames(1).includes('needs triage'), false);
 });
 
 test('a needs-repro label event past the first timeline page is still found', async () => {

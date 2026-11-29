@@ -131,7 +131,12 @@ time and drops pull requests **before** counting toward the `maxItems` cap
 (hard maximum 25), so a backlog of older pull requests cannot hide the issue
 backlog. The walk stops as soon as `maxItems` real issues are collected and is
 hard-capped at 10 pages (1000 raw rows) per sweep. `items.length` is the item
-count in the evidence JSON.
+count in the evidence JSON. `scanCapped` is true only when all 10 pages were
+full and fewer than `maxItems` real issues were collected, meaning more raw rows
+may exist; it is false for a zero-item sweep, a short final page, or normal
+item-limit completion. This signal does not set `truncated` or `limitExceeded`
+(reserved for artifact byte-budget enforcement) and does not suppress the
+deterministic demotion pass.
 
 ## Sweep
 
@@ -144,10 +149,12 @@ exhausted before a `needs repro` label event is found, the item is skipped with
 which measures inactivity rather than label age. A timeline that is read to the
 end and still has no such event is skipped with `reason:
 "timeline-complete-no-event"` and `ageBasis: "unknown-no-event"`, because a
-complete log without the event is not evidence for any age. `updated_at` /
-`created_at` are used only when the timeline is genuinely unavailable (the
-endpoint is missing or the request failed). A zero-item sweep performs no API
-calls.
+complete log without the event is not evidence for any age. `updated_at` is
+used only when the timeline is genuinely unavailable (the endpoint is missing or
+the request failed). `created_at` is never used as label-age evidence; if the
+timeline is unavailable and `updated_at` is missing or invalid, the item is
+skipped with `reason: "no-label-evidence"` and no writes. A zero-item sweep
+performs no API calls.
 
 ## Modules
 

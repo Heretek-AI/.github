@@ -121,15 +121,16 @@ function findNeedsReproLabeledAt(events) {
   return null;
 }
 
-// Prefer the moment the label was applied. The fallback to updated_at
-// (label changes touch it) and then created_at is reserved for a timeline that
-// is genuinely unavailable (the endpoint errored or does not exist). A timeline
-// that is fully available and still has no `needs repro` labeled event is
-// evidence of absence: the issue carries the label but the event log never
-// shows it being applied, so returning updated_at would silently convert
-// "14 days with the label" into "14 days of inactivity". When the bounded
-// timeline budget was exhausted without finding the label event the age is
-// unknown for the same reason. Both unknown paths make the caller skip
+// Prefer the moment the label was applied. The conservative fallback to
+// updated_at (label changes touch it) is reserved for a timeline that is
+// genuinely unavailable (the endpoint errored or does not exist). created_at is
+// never label-age evidence: an issue can be old while its current needs-repro
+// label is new. A timeline that is fully available and still has no `needs repro`
+// labeled event is evidence of absence: the issue carries the label but the
+// event log never shows it being applied, so returning updated_at would silently
+// convert "14 days with the label" into "14 days of inactivity". When the
+// bounded timeline budget was exhausted without finding the label event the age
+// is unknown for the same reason. Both unknown paths make the caller skip
 // demotion and report the distinct basis.
 function resolveReproAnchor(events, issue, timeline) {
   const labeledAt = findNeedsReproLabeledAt(events);
@@ -141,12 +142,9 @@ function resolveReproAnchor(events, issue, timeline) {
   if (timeline && timeline.available === true) {
     return { since: null, basis: 'unknown-no-event' };
   }
-  for (const [basis, value] of [
-    ['updated-at', issue && (issue.updated_at || issue.updatedAt)],
-    ['created-at', issue && (issue.created_at || issue.createdAt)],
-  ]) {
-    if (typeof value !== 'string') continue;
-    if (Number.isFinite(new Date(value).getTime())) return { since: value, basis };
+  const updatedAt = issue && (issue.updated_at || issue.updatedAt);
+  if (typeof updatedAt === 'string' && Number.isFinite(new Date(updatedAt).getTime())) {
+    return { since: updatedAt, basis: 'updated-at' };
   }
   return null;
 }
@@ -167,7 +165,7 @@ async function fetchTimeline(client, number) {
     if (!Array.isArray(events)) return { events: [], capped: false, available: false };
     return { events, capped: events.length >= TIMELINE_MAX, available: true };
   } catch (error) {
-    // Timeline is optional evidence; fall back to updated_at/created_at.
+    // Timeline is optional evidence; only updated_at is a permitted fallback.
     return { events: [], capped: false, available: false };
   }
 }

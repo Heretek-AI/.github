@@ -238,6 +238,7 @@ test('sweep collection with maxItems 0 performs no list calls', async () => {
   const bundle = await collectEvidence({ mode: 'sweep', client, maxItems: 0, now: NOW });
   assert.equal(bundle.items.length, 0);
   assert.equal(bundle.maxItems, 0);
+  assert.equal(bundle.scanCapped, false);
   assert.equal(client.calls.filter((call) => call.method === 'listIssues').length, 0);
 });
 
@@ -385,9 +386,80 @@ test('sweep evidence stops at the page cap when the backlog is only pull request
   const bundle = await collectEvidence({ mode: 'sweep', client, maxItems: 25, now: NOW });
 
   assert.deepEqual(bundle.items, []);
+  assert.equal(bundle.scanCapped, true);
   const scans = client.calls.filter((call) => call.method === 'listIssues');
   assert.equal(scans.length, SWEEP_MAX_PAGES, 'the total fetch is bounded by the hard page cap');
   assert.equal(scans.length * SWEEP_PAGE_SIZE, SWEEP_MAX_FETCH);
+});
+
+test('sweep evidence reports a capped scan when the first issue is beyond 1000 older pull requests', async () => {
+  const rows = [];
+  for (let index = 0; index < 1000; index += 1) {
+    rows.push({
+      number: index + 1,
+      title: `pull ${index + 1}`,
+      created_at: new Date(Date.UTC(2023, 0, 1) + index * 60000).toISOString(),
+      pull_request: { url: `https://example.test/pulls/${index + 1}` },
+    });
+  }
+  rows.push({
+    number: 1001,
+    title: 'first real issue',
+    created_at: '2024-01-01T00:00:00Z',
+  });
+
+  const client = createFakeClient({ issues: rows });
+  const bundle = await collectEvidence({ mode: 'sweep', client, maxItems: 25, now: NOW });
+
+  assert.deepEqual(bundle.items, []);
+  assert.equal(bundle.scanCapped, true, 'the full final page can hide more raw rows');
+  assert.equal(bundle.truncated, undefined, 'a raw-row cap is not artifact truncation');
+  assert.equal(bundle.limitExceeded, undefined, 'a raw-row cap is not the byte-budget fallback');
+  const scans = client.calls.filter((call) => call.method === 'listIssues');
+  assert.equal(scans.length, SWEEP_MAX_PAGES);
+  assert.equal(scans[scans.length - 1].args[0].page, SWEEP_MAX_PAGES);
+});
+
+test('sweep evidence reports no cap when a short page completes the backlog', async () => {
+  const client = createFakeClient({
+    issues: [
+      { number: 1, title: 'one', created_at: '2026-01-01T00:00:00Z' },
+      { number: 2, title: 'two', created_at: '2026-01-02T00:00:00Z' },
+      { number: 3, title: 'three', created_at: '2026-01-03T00:00:00Z' },
+    ],
+  });
+
+  const bundle = await collectEvidence({ mode: 'sweep', client, maxItems: 25, now: NOW });
+
+  assert.deepEqual(bundle.items.map((item) => item.number), [1, 2, 3]);
+  assert.equal(bundle.scanCapped, false);
+  assert.equal(client.calls.filter((call) => call.method === 'listIssues').length, 1);
+});
+
+test('sweep evidence reports no cap when the item limit is reached on the full final page', async () => {
+  const rows = [];
+  for (let index = 0; index < 975; index += 1) {
+    rows.push({
+      number: index + 1,
+      title: `pull ${index + 1}`,
+      created_at: new Date(Date.UTC(2023, 0, 1) + index * 60000).toISOString(),
+      pull_request: { url: `https://example.test/pulls/${index + 1}` },
+    });
+  }
+  for (let index = 0; index < 25; index += 1) {
+    rows.push({
+      number: 1001 + index,
+      title: `issue ${index}`,
+      created_at: new Date(Date.UTC(2024, 0, 1) + index * 60000).toISOString(),
+    });
+  }
+
+  const client = createFakeClient({ issues: rows });
+  const bundle = await collectEvidence({ mode: 'sweep', client, maxItems: 25, now: NOW });
+
+  assert.equal(bundle.items.length, 25);
+  assert.equal(bundle.scanCapped, false, 'the real-issue limit was reached, so no item is hidden');
+  assert.equal(client.calls.filter((call) => call.method === 'listIssues').length, SWEEP_MAX_PAGES);
 });
 
 test('unknown modes are rejected', async () => {
