@@ -34,15 +34,17 @@ uploaded JSON artifacts.
 | --- | --- | --- |
 | `collect` | untrusted input | Reads this repository's issues, pull requests and workflow runs through a read-only token and writes `.triage/inputs/evidence.json`. It never invokes a model. |
 | `review` | the agent | Reads the evidence artifact, treats it as data, and writes verdict JSON to `.triage/outputs/`. It holds no write-capable token, has no shell, and cannot call arbitrary network endpoints. |
-| `apply` | deterministic code | Downloads the verdicts, runs `cli.js validate` on each one, subject-binds it, then calls `cli.js apply --kind <issue\|pr\|ci> --subject <N>` and only then performs label, marker-comment and tracker writes. |
+| `apply` | deterministic code | Downloads the verdicts and `evidence.json`, runs `cli.js validate` on each verdict and refuses the run when no verdict exists, runs the deterministic `prlabels`/`sweep` passes (which write before any verdict is applied), subject-binds each verdict against the evidence, then calls `cli.js apply --kind <issue\|pr\|ci> --subject <N>` to write the verdict's labels, marker comment and tracker. |
 
 The trust boundary is enforced, not just documented:
 
 - `review` receives `permissions: contents: read` and no other scope, so the
   workflow token it passes to the action cannot write.
 - The agent's tool allowlist is `--allowedTools Read Write Glob Grep` with a
-  40-turn cap: no shell, so no `git`, no `gh`, no arbitrary network client. The
-  only outbound connection is the model endpoint the action itself speaks to.
+  40-turn cap: no shell, so no `git`, no `gh`, no arbitrary network client, and
+  no WebFetch, so the agent's own tools cannot reach the network. The action's
+  host process is separate: `claude-code-action` talks to the model endpoint and
+  to `api.github.com` with the read-only `github_token` it is given.
 - The prompt instructs the agent to treat every string in `evidence.json` as
   untrusted data and to record attempted prompt injection in the verdict
   (`suspectedInjection: true`).
@@ -82,7 +84,7 @@ caller cannot grant `apply` more than the table above.
 | Input | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `mode` | string, required | — | `issue`, `pr`, `ci` or `sweep` |
-| `run_id` | string | `""` | Issue number (`issue`), pull request number (`pr`) or workflow run id (`ci`); ignored for `sweep` |
+| `run_id` | string | `""` | Issue number (`issue`), pull request number (`pr`) or workflow run id (`ci`); unused by `sweep`, but still validated when supplied |
 | `dry_run` | boolean | `false` | Validate verdicts and report intended writes without changing GitHub |
 | `max_items` | number | `25` | Maximum number of items considered by a sweep (hard-capped at 25) |
 | `bot_login` | string | `github-actions[bot]` | Login trusted as the triage bot when adopting an existing marker comment or tracker issue |
@@ -92,7 +94,9 @@ caller cannot grant `apply` more than the table above.
 | `LLM_API_KEY` | yes | Key for the Anthropic-compatible LLM profile (the organization `LLM_API_KEY`) |
 
 `collect` rejects an unknown `mode`, and rejects an empty `run_id` for every mode
-except `sweep`.
+except `sweep`. A `run_id` supplied for `sweep` is not used for selection, but it
+is still parsed and must be a positive integer; `--run-id abc` is a usage error
+(exit 2).
 
 ## Modes and triggers
 
@@ -103,8 +107,8 @@ the `mode` input.
 | --- | --- | --- | --- |
 | `issue` | `issues: [opened, edited, reopened]` | issue number | One verdict for the issue; label reconciliation and one marker comment |
 | `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | One agent verdict in `review` for same-repository pull requests; a fork pull request gets no verdict because the action declines it (`allow_fork_prs` defaults to `false`), leaving a red-but-empty check. In `apply` the verdict is validated first, then deterministic `area/*` labelling from changed paths runs (no model), then the verdict's labels and one marker comment are written |
-| `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | Collects the failing run and its jobs, then upserts exactly one rolling tracker issue per repository per workflow; no labels, no marker comment and no pull request linkage |
-| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | ignored | Runs the same collect → review → apply pipeline as every other mode: collects up to 25 open issues oldest-first, the agent writes one verdict per collected item, and a deterministic `cli.js sweep` pass demotes stale `needs repro` issues before those verdicts are applied |
+| `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | Collects the failing run and its jobs, then upserts the rolling tracker issue for that repository and workflow; no labels, no marker comment and no pull request linkage |
+| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | unused (validated if supplied) | Runs the same collect → review → apply pipeline as every other mode: collects up to 25 open issues oldest-first, the prompt asks the agent for one verdict per collected item (the workflow only requires at least one verdict file), and a deterministic `cli.js sweep` pass demotes stale `needs repro` issues before those verdicts are applied |
 
 Notes:
 
@@ -148,7 +152,7 @@ Notes:
 | --- | --- | --- |
 | `needs triage` | `d29922` | New issue or pull request awaiting its first triage pass |
 | `needs repro` | `bf8700` | Waiting on a minimal reproduction from the reporter |
-| `needs-human` | `cf222e` | A human decision is required before automation continues |
+| `needs-human` | `cf222e` | Maintainer attention signal, not an enforced gate: the sweep can still demote a `needs repro` issue that carries it, and `apply` does not check it before reconciling other labels |
 | `priority/p0` | `69164e` | Drop everything: outage or security impact |
 | `priority/p1` | `972070` | Next up: important, a workaround may exist |
 | `priority/p2` | `ca2b95` | Normal queue: scheduled work |
@@ -180,9 +184,11 @@ Reconciliation rules:
 
 - `<!-- teamwork:triage -->` — one rolling triage comment per issue or pull
   request. Re-runs update it in place instead of adding a comment.
-- `<!-- teamwork:ci-tracker:<workflow> -->` — one rolling tracker issue per
-  repository per workflow (for example `ci.yml`). The first `ci` verdict for a
-  workflow creates the tracker; later ones update it. Trackers are never
+- `<!-- teamwork:ci-tracker:<workflow> -->` — one rolling tracker per
+  repository per workflow (for example `ci.yml`), identified by the marker. The
+  first `ci` verdict for a workflow creates the tracker; later ones update it.
+  The lookup is bounded, so a very old tracker outside the search/scan window
+  may not be found and a duplicate can be created. Trackers are never
   auto-closed, and a stale tracker is closed only by a human.
 - Markers only count when the bot authored them. Recognition requires the
   comment/issue author to carry GitHub's `user.type == "Bot"` flag **and**, when
@@ -202,10 +208,11 @@ Reconciliation rules:
 
 The daily `sweep` run is **not** model-free. The `schedule` trigger starts the
 same `collect` → `review` → `apply` pipeline as every other mode, and the
-`review` job has no sweep exclusion, so the agent reads the collected items and
-writes one verdict per item. Those verdicts are validated and applied through
-the normal `--kind issue` path, which means a sweep can add labels and the
-rolling marker comment to the issues it reviewed.
+`review` job has no sweep exclusion, so the prompt asks the agent to read the
+collected items and write one verdict per item; the workflow only enforces that
+at least one verdict file exists. Those verdicts are validated and applied
+through the normal `--kind issue` path, which means a sweep can add labels and
+the rolling marker comment to the issues it reviewed.
 
 The deterministic part is a **separate** pass: `cli.js sweep` runs in `apply`
 before the verdicts and demotes stale `needs repro` issues. It never closes
