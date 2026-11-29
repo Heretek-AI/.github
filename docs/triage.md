@@ -183,7 +183,15 @@ Reconciliation rules:
 ## Markers, idempotency and CI trackers
 
 - `<!-- teamwork:triage -->` — one rolling triage comment per issue or pull
-  request. Re-runs update it in place instead of adding a comment.
+  request. Re-runs update it in place instead of adding a comment, within the
+  window the bounded lookup can reach: `apply` reads the issue's comment count,
+  starts at the last page and scans backwards over at most the newest 600
+  comments (six pages of 100). A marker older than that window is not found, so
+  a re-run on a very long thread creates a new comment instead of updating the
+  old one. When the declared count is not an integer the lookup falls back to
+  the same bounded scan in the oldest-first direction. The lookup costs at most
+  six GETs when no marker is found and one GET when the marker is on the last
+  page.
 - `<!-- teamwork:ci-tracker:<workflow> -->` — one rolling tracker per
   repository per workflow (for example `ci.yml`), identified by the marker. The
   first `ci` verdict for a workflow creates the tracker; later ones update it.
@@ -393,6 +401,12 @@ runtime requirement is Node 20+), uses `node:test` only, and touches no network.
   guard on the slash-command job therefore keys on the `chore(org-sync)` title
   prefix, which is the organization's automation convention. A human PR that
   starts with that exact prefix would be skipped; anything else is triaged.
+- **The rolling triage comment lookup is windowed.** `apply` reads the issue's
+  comment count, starts at the last page and scans backwards over at most six
+  pages (600 comments). On a thread whose triage marker is older than the newest
+  600 comments the marker is not found, so the run creates a new comment: a
+  duplicate can occur on a very long thread. The window is what keeps the
+  lookup's request cost bounded at six GETs per apply.
 - **Demotion is not immediate.** A `needs repro` issue waits the full 14 days
   before it is demoted, and the sweep inspects at most 25 items per daily run.
   A non-stale `needs repro` issue can therefore sit for up to 14 days even when
