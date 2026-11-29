@@ -111,10 +111,12 @@ Notes:
   red-but-empty; a verdict appears only when triage runs from a trusted
   same-repository context, such as a branch in the base repository. This is
   deliberate, not a missing configuration.
-- `issues` listens to `edited` as well as `opened` and `reopened`: an edit is
-  how a reporter supplies a reproduction after an issue was labelled
-  `needs repro`, and the daily sweep ships no issue bodies, so an edit is the
-  only path that re-triages such an issue.
+- `issues` listens to `edited` as well as `opened` and `reopened`: an edit or a
+  reopen is how a reporter supplies a reproduction after an issue was labelled
+  `needs repro` without maintainer involvement, and the daily sweep ships no
+  issue bodies. A maintainer can also re-triage such an issue on demand by
+  commenting `/triage`, which routes an `issue_comment` to `mode: issue` for
+  that issue number; `collectIssue()` applies no state or label filter.
 - `workflow_run` cannot filter "all workflows", so the template lists the
   repository's workflows by name (`CI`, `Code Quality`, `Hygiene`,
   `OpenCodeReview`, `Semgrep SAST`, `Security Scan`, `Secfoo Security Audit`)
@@ -300,6 +302,12 @@ runtime requirement is Node 20+), uses `node:test` only, and touches no network.
   re-validated and subject-bound), but on a public repository it still spends
   model tokens per push. Bound this — a dedicated bot account, a narrower event
   set, or a per-actor rate limit — before fleet-wide rollout.
+- **The concurrency group bounds fan-out, not spend.** The repository-wide
+  `triage-${{ github.repository }}` group keeps at most one running plus one
+  pending agent run, but it is not a spend cap: an attacker editing one issue in
+  a loop can keep the group saturated at roughly one run per run-duration — on
+  the order of three runs per hour at the 20-minute review timeout. Bound the
+  budget or restrict the trigger before enabling this across the fleet.
 - **Fork pull requests get no agent verdict.** `anthropics/claude-code-action`
   defaults `allow_fork_prs` to `false` at the pinned v1.0.290, so for a
   `pull_request_target` opened from a fork the action declines to run and no
