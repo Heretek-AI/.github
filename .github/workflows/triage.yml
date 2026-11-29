@@ -13,9 +13,10 @@ name: Triage
 #            repository context and local files but cannot write to GitHub. It
 #            reads the evidence artifact and writes schema-shaped verdict JSON
 #            to a second artifact.
-#   apply    downloads both artifacts, validates every verdict with
-#            `cli.js validate` and only then performs label, marker-comment and
-#            rolling-tracker writes.
+#   apply    downloads both artifacts, validates and subject-binds every verdict
+#            before performing label, marker-comment and rolling-tracker writes,
+#            then runs deterministic labelling/demotion as the final label
+#            reconciliation.
 #
 # PR code review stays with .github/workflows/ocr-review.yml; this workflow does
 # not review diffs and does not replace it.
@@ -107,6 +108,10 @@ jobs:
       # legitimately collect nothing (see the review job's `if:`), so review and
       # apply need to distinguish "nothing to review" from "the agent failed".
       item_count: ${{ steps.count.outputs.item_count }}
+      # issue_comment has no top-level pull_request object. The guard step asks
+      # the API for the PR head ref and publishes this only after that lookup
+      # succeeds; downstream jobs fail closed unless it is explicitly false.
+      skip: ${{ steps.org_sync_guard.outputs.skip || 'false' }}
     # Skip automated org-sync branches and pull requests. `github.event.pull_request`
     # and `github.event.workflow_run` are null for other events, which compares
     # unequal and therefore runs normally.
@@ -114,7 +119,109 @@ jobs:
       github.event.pull_request.head.ref != 'chore/sync-org-standards'
       && github.event.workflow_run.head_branch != 'chore/sync-org-standards'
     steps:
+      - name: Resolve org-sync pull request head
+        id: org_sync_guard
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_IS_PR: ${{ github.event.issue.pull_request != null }}
+          REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+
+          function fail(message) {
+            console.error(`::error::${message}`);
+            process.exit(1);
+          }
+
+          function publish(skip) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `skip=${skip}\n`);
+          }
+
+          async function main() {
+            const [eventName, issueNumber, issueIsPr, repository, token, apiUrl] = [
+              'EVENT_NAME',
+              'ISSUE_NUMBER',
+              'ISSUE_IS_PR',
+              'REPOSITORY',
+              'GITHUB_TOKEN',
+              'GITHUB_API_URL',
+            ].map((name) => process.env[name] || '');
+
+            if (eventName !== 'issue_comment' || issueIsPr !== 'true') {
+              publish(false);
+              return;
+            }
+
+            if (!/^[1-9][0-9]*$/.test(issueNumber)) {
+              fail('issue_comment PR guard requires a positive issue number');
+            }
+            if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+              fail('issue_comment PR guard received an invalid repository');
+            }
+            if (!token) {
+              fail('issue_comment PR guard requires GITHUB_TOKEN');
+            }
+            let parsedApiUrl;
+            try {
+              parsedApiUrl = new URL(apiUrl);
+            } catch {
+              fail('issue_comment PR guard received an invalid API URL');
+            }
+            if (parsedApiUrl.protocol !== 'https:') {
+              fail('issue_comment PR guard requires an HTTPS API URL');
+            }
+
+            let response;
+            try {
+              response = await fetch(
+                `${apiUrl.replace(/\/+$/, '')}/repos/${repository}/pulls/${issueNumber}`,
+                {
+                  headers: {
+                    Accept: 'application/vnd.github+json',
+                    Authorization: `Bearer ${token}`,
+                    'User-Agent': 'heretek-triage',
+                    'X-GitHub-Api-Version': '2022-11-28',
+                  },
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(15000),
+                },
+              );
+            } catch (error) {
+              fail(`issue_comment PR head lookup failed: ${error.message}`);
+            }
+            if (!response.ok) {
+              fail(`issue_comment PR head lookup returned HTTP ${response.status}`);
+            }
+
+            let pull;
+            try {
+              pull = await response.json();
+            } catch (error) {
+              fail(`issue_comment PR head lookup returned invalid JSON: ${error.message}`);
+            }
+            if (!pull || typeof pull !== 'object' || Array.isArray(pull)) {
+              fail('issue_comment PR head lookup returned an invalid payload');
+            }
+            if (pull.number !== Number(issueNumber)) {
+              fail('issue_comment PR head lookup returned a different pull request');
+            }
+            if (!pull.head || typeof pull.head !== 'object' || Array.isArray(pull.head)
+                || typeof pull.head.ref !== 'string' || pull.head.ref.trim().length === 0) {
+              fail('issue_comment PR head lookup returned no head.ref');
+            }
+            publish(pull.head.ref === 'chore/sync-org-standards');
+          }
+
+          main().catch((error) => fail(error.message));
+          NODE
+
       - name: Validate triage inputs
+        if: steps.org_sync_guard.outputs.skip != 'true'
         env:
           MODE: ${{ inputs.mode }}
           RUN_ID: ${{ inputs.run_id }}
@@ -133,6 +240,7 @@ jobs:
           fi
 
       - name: Check out triage tooling
+        if: steps.org_sync_guard.outputs.skip != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Heretek-AI/.github
@@ -141,6 +249,7 @@ jobs:
           persist-credentials: false
 
       - name: Collect evidence
+        if: steps.org_sync_guard.outputs.skip != 'true'
         env:
           MODE: ${{ inputs.mode }}
           RUN_ID: ${{ inputs.run_id }}
@@ -156,16 +265,44 @@ jobs:
 
       - name: Count collected evidence
         id: count
+        if: steps.org_sync_guard.outputs.skip != 'true'
         # A sweep window can be empty on a quiet repository, on a new deployment
         # and whenever the oldest open items are all pull requests. Publishing
         # the size keeps that "nothing to review" case distinguishable from a
-        # missing verdict, which stays a failure in every other mode.
+        # missing verdict, which stays a failure in every other mode. A bundle
+        # shrunk to the limitExceeded failure envelope is not an empty sweep:
+        # fail before publishing a count or uploading partial evidence.
         run: |
           set -euo pipefail
           count="$(node - <<'NODE'
           const fs = require('node:fs');
-          const evidence = JSON.parse(fs.readFileSync('.triage/inputs/evidence.json', 'utf8'));
-          const items = Array.isArray(evidence && evidence.items) ? evidence.items : [];
+          function fail(message) {
+            console.error(`::error::${message}`);
+            process.exit(1);
+          }
+          let evidence;
+          try {
+            evidence = JSON.parse(fs.readFileSync('.triage/inputs/evidence.json', 'utf8'));
+          } catch (error) {
+            fail(`could not read collected evidence: ${error.message}`);
+          }
+          if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) {
+            fail('collected evidence is not a JSON object');
+          }
+          if (evidence.limitExceeded === true) {
+            fail('collected evidence exceeded the bundle limit; refusing a partial sweep');
+          }
+          // Issue, PR and CI bundles name one subject instead of carrying a
+          // sweep items array. Sweep evidence must always carry that array, and
+          // an object with neither a valid single-subject mode nor an items
+          // array is malformed rather than an empty sweep.
+          if (evidence.items !== undefined && !Array.isArray(evidence.items)) {
+            fail('collected evidence has a malformed items field');
+          }
+          if (evidence.items === undefined && !['issue', 'pr', 'ci'].includes(evidence.mode)) {
+            fail('collected evidence has no items array or single-subject mode');
+          }
+          const items = evidence.items || [];
           process.stdout.write(String(items.length));
           NODE
           )"
@@ -178,6 +315,7 @@ jobs:
           echo "item_count=$count" >> "$GITHUB_OUTPUT"
 
       - name: Upload collected evidence
+        if: steps.org_sync_guard.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: triage-inputs
@@ -203,6 +341,7 @@ jobs:
     if: >-
       github.event.pull_request.head.ref != 'chore/sync-org-standards'
       && github.event.workflow_run.head_branch != 'chore/sync-org-standards'
+      && needs.collect.outputs.skip != 'true'
       && !(inputs.mode == 'sweep' && needs.collect.outputs.item_count == '0')
     steps:
       # A pull request event must never check out pull-request code. Only the
@@ -344,10 +483,13 @@ jobs:
     # review was skipped for an empty sweep, apply runs and skips only its
     # verdict steps. A skipped collect or a failed review still skips apply, and
     # a non-sweep mode with zero verdicts still fails in "Validate verdicts".
+    # Whenever verdicts are applied, deterministic policy runs last so it has
+    # the final say on triage-managed labels.
     if: >-
       !cancelled()
       && github.event.pull_request.head.ref != 'chore/sync-org-standards'
       && github.event.workflow_run.head_branch != 'chore/sync-org-standards'
+      && needs.collect.outputs.skip != 'true'
       && needs.collect.result == 'success'
       && (
         needs.review.result == 'success'
@@ -375,7 +517,7 @@ jobs:
       - name: Download verdicts
         # Skipped only for an empty sweep window: the review job was skipped, so
         # no verdict artifact exists. "Validate verdicts" and "Apply verdicts"
-        # are skipped with it and the deterministic pass below still runs.
+        # are skipped with it and the final deterministic pass still runs.
         if: >-
           !(inputs.mode == 'sweep' && needs.collect.outputs.item_count == '0')
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -404,33 +546,6 @@ jobs:
             node .teamwork/scripts/triage/cli.js validate \
               --in "$file" --out ".triage/validated/$name"
           done
-
-      - name: Deterministic pass
-        env:
-          MODE: ${{ inputs.mode }}
-          RUN_ID: ${{ inputs.run_id }}
-          MAX_ITEMS: ${{ inputs.max_items }}
-          BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          common=()
-          if [ "$DRY_RUN" = "true" ]; then
-            common+=(--dry-run)
-          fi
-
-          # Deterministic PR labelling never calls the model (R7).
-          if [ "$MODE" = "pr" ] && [ -n "$BASE_REF" ]; then
-            node .teamwork/scripts/triage/cli.js prlabels \
-              --pr "$RUN_ID" --base "$BASE_REF" "${common[@]}"
-          fi
-
-          # The daily sweep demotes stale `needs repro` issues; it never closes.
-          if [ "$MODE" = "sweep" ]; then
-            node .teamwork/scripts/triage/cli.js sweep \
-              --max-items "$MAX_ITEMS" "${common[@]}"
-          fi
 
       - name: Apply verdicts
         # Empty sweep window: nothing was validated, so there is nothing to
@@ -555,3 +670,34 @@ jobs:
             node .teamwork/scripts/triage/cli.js apply \
               --in "$file" --subject "$subject" --bot-login "$BOT_LOGIN" "${args[@]}"
           done
+
+      - name: Deterministic pass
+        # Final label reconciliation: validated verdicts have already been
+        # applied, so deterministic policy has the last word on managed labels.
+        env:
+          MODE: ${{ inputs.mode }}
+          RUN_ID: ${{ inputs.run_id }}
+          MAX_ITEMS: ${{ inputs.max_items }}
+          BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          common=()
+          if [ "$DRY_RUN" = "true" ]; then
+            common+=(--dry-run)
+          fi
+
+          # Deterministic PR labelling never calls the model (R7) and runs
+          # after verdict labels so its area policy remains final.
+          if [ "$MODE" = "pr" ] && [ -n "$BASE_REF" ]; then
+            node .teamwork/scripts/triage/cli.js prlabels \
+              --pr "$RUN_ID" --base "$BASE_REF" "${common[@]}"
+          fi
+
+          # The daily sweep demotes stale `needs repro` issues after any verdict
+          # writes; it never closes and is the final label reconciliation.
+          if [ "$MODE" = "sweep" ]; then
+            node .teamwork/scripts/triage/cli.js sweep \
+              --max-items "$MAX_ITEMS" "${common[@]}"
+          fi

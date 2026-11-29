@@ -152,9 +152,11 @@ jobs:
 
   command:
     name: Triage slash command
-    # A `/triage` comment on an org-sync pull request is skipped. issue_comment
-    # payloads carry no top-level pull_request, so the PR is detected through
-    # issue.pull_request and the `chore(org-sync)` title convention (no API call).
+    # The `chore(org-sync)` title convention is only an early filter for
+    # `/triage` comments. issue_comment payloads carry no top-level pull_request,
+    # so the reusable workflow performs the authoritative guard: it derives the
+    # PR head ref through the GitHub API and skips chore/sync-org-standards even
+    # when a pull request has a different title.
     if: >-
       github.event_name == 'issue_comment'
       && (
