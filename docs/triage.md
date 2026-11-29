@@ -1,0 +1,309 @@
+# Triage
+
+Agent-assisted triage for the Heretek-AI fleet. A reusable workflow
+(`.github/workflows/triage.yml`) collects bounded evidence about a new issue, a
+pull request, a failed CI run or the open backlog, asks an LLM for a
+schema-shaped verdict, re-validates that verdict, and then applies a small,
+fixed set of GitHub writes: labels, one marker comment and rolling CI tracker
+issues. The caller template
+(`templates/workflows/triage.yml`) owns every event trigger; the reusable
+workflow itself only declares `on: workflow_call`.
+
+PR code review is **not** part of this capability. `.github/workflows/ocr-review.yml`
+keeps owning diff review, and the triage workflow never reviews a diff.
+
+## What this does not do
+
+- It does not open, create or push commits or pull requests.
+- It does not close issues, pull requests or tracker issues.
+- It does not merge anything.
+- It does not mark a draft pull request ready for review.
+- It does not remove `needs-human`, and it does not remove classification
+  labels once applied.
+- It does not replace `ocr-review.yml`, `ci.yml` or `hygiene.yml`.
+- It does not write files back to the repository; every action goes through the
+  GitHub API from the `apply` job.
+
+## Trust model
+
+The workflow is split into three jobs so that untrusted text never reaches a
+process that can write to GitHub. Evidence crosses job boundaries only as
+uploaded JSON artifacts.
+
+| Stage | Who holds it | What it may do |
+| --- | --- | --- |
+| `collect` | untrusted input | Reads this repository's issues, pull requests and workflow runs through a read-only token and writes `.triage/inputs/evidence.json`. It never invokes a model. |
+| `review` | the agent | Reads the evidence artifact, treats it as data, and writes verdict JSON to `.triage/outputs/`. It holds no write-capable token, has no shell, and cannot call arbitrary network endpoints. |
+| `apply` | deterministic code | Downloads the verdicts, runs `cli.js validate` on each one, subject-binds it, and only then performs label, marker-comment and tracker writes. |
+
+The trust boundary is enforced, not just documented:
+
+- `review` receives `permissions: contents: read` and no other scope, so the
+  workflow token it passes to the action cannot write.
+- The agent's tool allowlist is `--allowedTools Read Write Glob Grep` with a
+  40-turn cap: no shell, so no `git`, no `gh`, no arbitrary network client. The
+  only outbound connection is the model endpoint the action itself speaks to.
+- The prompt instructs the agent to treat every string in `evidence.json` as
+  untrusted data and to record attempted prompt injection in the verdict
+  (`suspectedInjection: true`).
+- `apply` validates every verdict against the schema in `cli.js validate`
+  before any client call. A verdict that fails validation is never used. A
+  verdict whose subject does not match the triggering issue/PR number (or CI
+  run id) is refused by `apply --subject`.
+- For a sweep, `apply` additionally checks that the verdict's target number was
+  actually selected by `collect` before writing, so a verdict cannot retarget an
+  unrelated issue.
+
+### Job permissions
+
+| Job | `contents` | `issues` | `pull-requests` | `actions` |
+| --- | --- | --- | --- | --- |
+| `collect` | read | read | read | read |
+| `review` | read | none | none | none |
+| `apply` | read | write | write | none |
+
+The reusable workflow declares `permissions: {}` at workflow level and escalates
+only per job. The caller jobs in the template hold
+`contents: read`, `issues: write`, `pull-requests: write`, `actions: read`;
+GitHub takes the intersection of caller and called-workflow permissions, so a
+caller cannot grant `apply` more than the table above.
+
+## Workflow inputs
+
+`workflow_call` accepts five inputs and one secret:
+
+| Input | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `mode` | string, required | — | `issue`, `pr`, `ci` or `sweep` |
+| `run_id` | string | `""` | Issue number (`issue`), pull request number (`pr`) or workflow run id (`ci`); ignored for `sweep` |
+| `dry_run` | boolean | `false` | Validate verdicts and report intended writes without changing GitHub |
+| `max_items` | number | `25` | Maximum number of items considered by a sweep (hard-capped at 25) |
+| `bot_login` | string | `github-actions[bot]` | Login trusted as the triage bot when adopting an existing marker comment or tracker issue |
+
+| Secret | Required | Meaning |
+| --- | --- | --- |
+| `LLM_API_KEY` | yes | Key for the Anthropic-compatible LLM profile (the organization `LLM_API_KEY`) |
+
+`collect` rejects an unknown `mode`, and rejects an empty `run_id` for every mode
+except `sweep`.
+
+## Modes and triggers
+
+Every trigger lives in the caller template. The reusable workflow only routes on
+the `mode` input.
+
+| Mode | Caller event | `run_id` | What happens |
+| --- | --- | --- | --- |
+| `issue` | `issues: [opened, edited, reopened]` | issue number | One verdict for the issue; label reconciliation and one marker comment |
+| `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | Deterministic `area/*` labelling from changed paths (no model), then one agent verdict; one marker comment |
+| `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | One verdict for the run; labels on the associated PR when one exists and an upsert into that workflow's tracker issue |
+| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | ignored | Deterministic backlog pass: selects at most 25 issues oldest-first and demotes stale `needs repro` issues |
+
+Notes:
+
+- `pull_request_target` is used deliberately: `review` checks out the pull
+  request's **base** commit (or the default branch) and never the head, so fork
+  code is never executed. There is no `pull_request` trigger.
+- `workflow_run` cannot filter "all workflows", so the template lists the
+  repository's workflows by name (`CI`, `Code Quality`, `Hygiene`,
+  `OpenCodeReview`, `Semgrep SAST`, `Security Scan`, `Secfoo Security Audit`)
+  and excludes `Triage` itself to avoid a feedback loop. A repository with
+  repo-local CI must add its workflow names to that list.
+- `/triage` is accepted only from a commenter whose
+  `author_association` is `MEMBER`, `OWNER` or `COLLABORATOR`, and never from a
+  bot account.
+- Every job skips automated organization sync: a `chore/sync-org-standards`
+  head branch or `head_ref` runs nothing. For `issue_comment` there is no PR
+  head ref in the payload, so the slash-command job skips a pull request whose
+  title starts with `chore(org-sync)` instead.
+
+## Label vocabulary
+
+`labels.json` gains 14 triage labels; every pre-existing label is preserved.
+`sync-labels.sh` is what creates them in a repository.
+
+| Label | Colour | Meaning |
+| --- | --- | --- |
+| `needs triage` | `d29922` | New issue or pull request awaiting its first triage pass |
+| `needs repro` | `bf8700` | Waiting on a minimal reproduction from the reporter |
+| `needs-human` | `cf222e` | A human decision is required before automation continues |
+| `priority/p0` | `69164e` | Drop everything: outage or security impact |
+| `priority/p1` | `972070` | Next up: important, a workaround may exist |
+| `priority/p2` | `ca2b95` | Normal queue: scheduled work |
+| `priority/p3` | `dd5fb3` | Backlog: nice to have when time allows |
+| `area/ci` | `52606d` | Continuous integration workflows and runners |
+| `area/docs` | `616e7c` | Documentation, guides and README files |
+| `area/deps` | `7b8794` | Dependency updates and lockfiles |
+| `area/frontend` | `323f4b` | User interface and client-side code |
+| `area/backend` | `3e4c59` | Server-side code, APIs and data access |
+| `area/test` | `9aa5b1` | Tests, fixtures and coverage tooling |
+| `area/build` | `cbd2d9` | Build system, packaging and release artifacts |
+
+Reconciliation rules:
+
+- `state` (`needs triage`, `needs repro`), `priority/*` and `area/*` are
+  reconciled: the verdict's opinion replaces whatever is currently set.
+- Classification labels (`bug`, `task`, `epic`, `security`, `dependencies`,
+  `upstream`, `cross-repo`) are **additive**: automation adds them and never
+  removes them.
+- `needs-human` is **one-way**: automation may add it (a verdict with
+  `suspectedInjection: true` also adds it) and never removes it.
+- A `null` `state` or `priority` means "no opinion": those labels are left
+  untouched, so a verdict with no opinion cannot silently de-queue an issue. An
+  empty `areas` array is still an opinion (no area labels).
+- The allowed label set is a constant in `apply.js`; it is never discovered from
+  the API, so a verdict cannot invent or target an arbitrary label.
+
+## Markers, idempotency and CI trackers
+
+- `<!-- teamwork:triage -->` — one rolling triage comment per issue or pull
+  request. Re-runs update it in place instead of adding a comment.
+- `<!-- teamwork:ci-tracker:<workflow> -->` — one rolling tracker issue per
+  repository per workflow (for example `ci.yml`). The first `ci` verdict for a
+  workflow creates the tracker; later ones update it. Trackers are never
+  auto-closed, and a stale tracker is closed only by a human.
+- Markers only count when the bot authored them: the comment/issue author must
+  match the pinned `bot_login` (or, without a pin, GitHub must report
+  `user.type == "Bot"`). A user who pre-comments a marker cannot hijack dedupe.
+- Evidence text is neutralised before rendering: HTML escaped, `@` mentions
+  broken, Unicode bidi/zero-width characters stripped, markdown heading, link
+  and image syntax escaped.
+- All scans are bounded. A tracker search is newest-first and capped, so a
+  recently updated tracker is found without walking an entire backlog.
+
+## Sweep policy
+
+The daily `sweep` run is deterministic and does not call a model:
+
+- At most `max_items` issues are inspected, hard-capped at 25.
+- Selection is oldest-first, tie-broken by issue number, and only open issues
+  carrying `needs triage` or `needs repro` are candidates. Pull requests are
+  never selected.
+- `needs repro` candidates are fetched by label and given their own share of the
+  budget, so a large backlog of older `needs triage` issues cannot starve the
+  demotion pass.
+- An issue labeled `needs repro` for **14 days** or more is demoted: `needs triage`
+  is added first, then `needs repro` is removed, so the issue is never left
+  without a state label. The clock starts at the most recent `labeled` event for
+  `needs repro`, falling back to `updated_at` and then `created_at` when the
+  timeline is unavailable.
+- The sweep **never closes an issue**. There is no close path in `sweep.js`.
+- `dry_run` reports `would-demote` without writing.
+
+## LLM configuration
+
+The `review` job maps the canonical organization configuration onto the Claude
+Code action's Anthropic environment:
+
+| Canonical organization setting | Action environment |
+| --- | --- |
+| `vars.LLM_BASE_URL` | `ANTHROPIC_BASE_URL` |
+| `vars.LLM_MODEL` | `ANTHROPIC_MODEL` |
+| `secrets.LLM_API_KEY` | `ANTHROPIC_AUTH_TOKEN` and the action's `anthropic_api_key` input |
+
+- The selected profile must expose an **Anthropic-compatible** endpoint and an
+  Anthropic-compatible model name. The default LLM profile declares
+  `protocol: openai`; `claude-code-action` speaks the Anthropic Messages API, so
+  a profile that only speaks OpenAI's protocol will fail.
+- Switch profiles with `bash scripts/set-llm-profile.sh <profile>`; never
+  hardcode a base URL or model id in a workflow.
+- `LLM_API_KEY` must be scoped to **public repositories**. Reusable-workflow
+  secrets are available to any caller inside the organization, so scoping the
+  secret is what keeps a private repository from reaching the endpoint.
+
+## Deployment
+
+**This caller does not propagate automatically.** `scripts/sync-fleet.sh` seeds
+only `hygiene.yml` (from `templates/workflows/hygiene.yml`) and `ocr.yml` (from
+`templates/workflows/ocr-review.yml`), then bumps reusable-workflow pins. It
+does not copy `templates/workflows/triage.yml`. Installing triage in a
+repository is a deliberate, manual change.
+
+To install in a repository:
+
+1. Merge the triage workflow and scripts to `Heretek-AI/.github` `main` and
+   record the merge commit SHA.
+2. Create the labels in the target repository:
+   `bash scripts/sync-labels.sh --update <owner/name>`.
+3. In the target repository, add `.github/workflows/triage.yml` by copying
+   `templates/workflows/triage.yml`. Replace the placeholder `uses:` pin with
+   the full 40-hex commit SHA from step 1 — never a branch, never a tag.
+4. Check the LLM settings are reachable from that repository: the organization
+   `LLM_BASE_URL` and `LLM_MODEL` variables, an Anthropic-compatible profile,
+   and `LLM_API_KEY` scoped so the repository can read it.
+5. Check the repository's **Settings → Actions → General → Workflow
+   permissions** allow read and write. The `apply` job requests
+   `issues: write` and `pull-requests: write`; a repository restricted to a
+   read-only `GITHUB_TOKEN` will collect and review but fail to apply.
+6. Open a pull request that adds the caller and review it like any other
+   workflow change: the triggers include `pull_request_target` and
+   `workflow_run`, which is why the reusable workflow never checks out PR code.
+7. After merge, prove it end to end: comment `/triage` on a test issue as a
+   maintainer (or file and edit a test issue), then confirm exactly one marker
+   comment, the expected labels, and no writes outside labels/comment/tracker.
+   Use `dry_run: true` in the caller's `with:` block for a first pass if
+   preferred. Let one failing workflow run complete to confirm the tracker, and
+   check the next morning that the daily sweep ran.
+8. Once the caller exists, `scripts/sync-fleet.sh` will bump its
+   `Heretek-AI/.github/.github/workflows/triage.yml@<40-hex>` pin like any other
+   org-managed caller — but it still will not create the file.
+
+### `mo-vidia` pilot
+
+`mo-vidia` is the documented pilot; there is no automation that installs it.
+
+1. `bash scripts/sync-labels.sh --update Heretek-AI/mo-vidia`
+2. In `Heretek-AI/mo-vidia`, branch and add `.github/workflows/triage.yml` from
+   `templates/workflows/triage.yml`, pinning `uses:` to the `Heretek-AI/.github`
+   commit SHA that ships triage.
+3. Confirm the repository can read `LLM_API_KEY` under its scoping and that the
+   organization LLM profile is Anthropic-compatible.
+4. Merge the caller pull request.
+5. Exercise each route: file a test issue (`issues`), comment `/triage` on it
+   (the slash command is the cheapest repeatable check), open a trivial pull
+   request (deterministic `area/*` labels), and let one failing workflow finish
+   (tracker upsert).
+6. Leave the daily sweep enabled for at least one full demotion window, and
+   confirm a `needs repro` issue older than 14 days moves to `needs triage`
+   without being closed.
+7. Only after the pilot is clean should other repositories adopt the caller.
+
+## Local validation
+
+```bash
+jq empty labels.json
+node --test "scripts/triage/test/*.test.js"
+uvx "zizmor@1.30.1" --format=plain .
+```
+
+`node --test` is dependency-free (the quoted-glob form needs Node 22+; the
+runtime requirement is Node 20+), uses `node:test` only, and touches no network.
+`zizmor` is the workflow-security gate for the added YAML.
+
+## Known limitations and follow-ups
+
+- **Any pull request author can trigger one bounded agent run.** `review` sets
+  `allowed_non_write_users: "*"` because a username list would exclude exactly
+  the arbitrary authors triage exists for. The action only accepts a list or `*`
+  there. The run is bounded (read-only token, no shell, 40 turns, verdicts
+  re-validated and subject-bound), but on a public repository it still spends
+  model tokens per push. Bound this — a dedicated bot account, a narrower event
+  set, or a per-actor rate limit — before fleet-wide rollout.
+- **`issue_comment` cannot see the PR head ref.** The `chore/sync-org-standards`
+  guard on the slash-command job therefore keys on the `chore(org-sync)` title
+  prefix, which is the organization's automation convention. A human PR that
+  starts with that exact prefix would be skipped; anything else is triaged.
+- **Demotion is not immediate.** A `needs repro` issue waits the full 14 days
+  before it is demoted, and the sweep inspects at most 25 items per daily run.
+  A non-stale `needs repro` issue can therefore sit for up to 14 days even when
+  a maintainer already considers it stale.
+- **`node --test` is not wired into `ci.yml` yet.** The test command above is
+  the documented local check; CI does not run it, so a regression in
+  `scripts/triage/` is caught only by a human or by the reviewer.
+- **`actionlint` is not a gate.** actionlint 1.7.12 rejects the organization's
+  `$/...` self-repository call syntax and does not know `job.workflow_sha`, so
+  it reports errors on a valid workflow. `zizmor` is the workflow gate; do not
+  add actionlint to the required checks for this workflow.
+- **Fleet install stays manual** until `scripts/sync-fleet.sh` learns to seed
+  `triage.yml`. Until then, each repository's adoption is a reviewed pull
+  request, and a repository that never adopts it simply has no triage.

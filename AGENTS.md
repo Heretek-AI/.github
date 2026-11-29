@@ -11,6 +11,7 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 | Org Actions allowlist | `org-actions-allowlist.json` (`schema_version: 1`) | `bash scripts/harden-org.sh [--dry-run]` (validated by `ci.yml` and `lefthook.yml`) |
 | Unified LLM provider profiles | `llm-profiles.json` | `bash scripts/set-llm-profile.sh <profile>` |
 | Reusable workflows | `.github/workflows/{hygiene,ocr-review,resolve-runner,security-scan,sast-semgrep,code-quality,secfoo-audit}.yml` | `uvx "zizmor@1.30.1" --format=plain .` |
+| Agent-assisted triage (workflow, scripts, label vocabulary) | `.github/workflows/triage.yml`, `templates/workflows/triage.yml`, `docs/triage.md`, `labels.json` (triage labels) | `jq empty labels.json && node --test "scripts/triage/test/*.test.js" && uvx "zizmor@1.30.1" --format=plain .` (manual caller install; not seeded by `scripts/sync-fleet.sh`) |
 | Shared Agent Skills | `skills/*/SKILL.md` | `bash scripts/validate-skills.sh` |
 | Lefthook v2 stack profiles | `templates/lefthook/*.yml` | Synced to fleet via `scripts/sync-fleet.sh` |
 | CodeRabbit review config | `templates/configs/coderabbit.yaml` (`.coderabbit.yaml` at root) | Synced to fleet via `scripts/sync-fleet.sh` |
