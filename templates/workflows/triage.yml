@@ -5,8 +5,16 @@ name: Triage
 #
 # Every event trigger lives in this file; the reusable workflow only declares
 # `on: workflow_call`. Copy it to .github/workflows/triage.yml in the target
-# repository and bump the `uses:` pin (sync-fleet.sh rewrites the pin of any
-# `Heretek-AI/.github/.github/workflows/*.yml@<40-hex>` reference automatically).
+# repository. The 40-hex `uses:` pin below is a placeholder: set every `uses:`
+# pin to the full commit SHA that introduces `.github/workflows/triage.yml` and
+# scripts/triage (scripts/sync-fleet.sh rewrites the pin of any
+# `Heretek-AI/.github/.github/workflows/*.yml@<40-hex>` reference
+# automatically). The reusable workflow checks the tooling out at its own
+# `job.workflow_sha`, so that one pin covers both the YAML and the scripts.
+#
+# `bot_login` defaults to `github-actions[bot]`, which is the author of any
+# marker comment written with the workflow token. Override it only if the apply
+# job is later changed to write with a GitHub App token.
 #
 # Routes:
 #   issues            -> mode issue  (issue number)

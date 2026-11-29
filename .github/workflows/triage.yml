@@ -37,14 +37,18 @@ name: Triage
 # -----------
 # The workflow runs in the caller's checkout, so scripts/triage/ is not present
 # unless Heretek-AI/.github is checked out separately. Each job checks that
-# public repository out at the full commit SHA recorded as `ref:` below (one
-# `ref:` per job) and runs `node .teamwork/scripts/triage/cli.js`.
+# public repository out at `job.workflow_sha`: the commit SHA of the workflow
+# file that defines the job, which for a reusable workflow is this YAML file --
+# i.e. exactly the SHA the caller pinned in its `uses:` line. It then runs
+# `node .teamwork/scripts/triage/cli.js`. GitHub documents this pattern for a
+# reusable workflow that needs files co-located with its own definition
+# (`job.workflow_sha` / `job.workflow_repository`). Those job-context properties
+# are not available on GitHub Enterprise Server; this fleet runs on github.com.
 #
-# Rollout: that `ref:` must be a Heretek-AI/.github commit that ships
-# scripts/triage. The value recorded here is the main commit the workflow was
-# authored against; set all three `ref:` values (and the caller's `uses:` pin)
-# to the merge commit that introduces scripts/triage before enabling a caller.
-# Never replace it with a branch name.
+# That keeps the tooling and the workflow on one commit: there is no second pin
+# to bump, and a caller can never run this YAML against scripts/triage from a
+# different revision. Callers must still pin `uses:` to a full commit SHA that
+# ships scripts/triage (never a branch); scripts/sync-fleet.sh bumps that pin.
 
 on:
   workflow_call:
@@ -68,6 +72,11 @@ on:
         type: number
         required: false
         default: 25
+      bot_login:
+        description: "Login trusted as the triage bot when adopting marker comments and tracker issues"
+        type: string
+        required: false
+        default: "github-actions[bot]"
     secrets:
       LLM_API_KEY:
         description: "API key for the Anthropic-compatible LLM profile (organization LLM_API_KEY)"
@@ -119,7 +128,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Heretek-AI/.github
-          ref: 6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # pinned; see "Tooling pin" above
+          ref: ${{ job.workflow_sha }} # this reusable workflow's own commit; see "Tooling pin"
           path: .teamwork
           persist-credentials: false
 
@@ -177,7 +186,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Heretek-AI/.github
-          ref: 6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # pinned; see "Tooling pin" above
+          ref: ${{ job.workflow_sha }} # this reusable workflow's own commit; see "Tooling pin"
           path: .teamwork
           persist-credentials: false
 
@@ -200,10 +209,12 @@ jobs:
           anthropic_api_key: ${{ secrets.LLM_API_KEY }}
           # Read-only workflow token; the job has no write scope to lend.
           github_token: ${{ github.token }}
-          # Issue and pull request authors rarely have write access, and the
-          # agent only reads an evidence artifact and writes local JSON. It has
-          # no shell and no write token, and every verdict is schema-validated
-          # before the apply job acts on it.
+          # The action only accepts a username list or `*` here. A list would
+          # exclude exactly the arbitrary issue and pull request authors triage
+          # exists for, so keep the wildcard: this job has a read-only token
+          # (contents: read), the agent has no shell (Read/Write/Glob/Grep only),
+          # it writes nothing but local verdict JSON, and apply re-validates and
+          # subject-binds every verdict before any GitHub write.
           allowed_non_write_users: "*"
           use_sticky_comment: false
           track_progress: false
@@ -294,7 +305,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Heretek-AI/.github
-          ref: 6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # pinned; see "Tooling pin" above
+          ref: ${{ job.workflow_sha }} # this reusable workflow's own commit; see "Tooling pin"
           path: .teamwork
           persist-credentials: false
 
@@ -357,6 +368,9 @@ jobs:
 
       - name: Apply verdicts
         env:
+          MODE: ${{ inputs.mode }}
+          RUN_ID: ${{ inputs.run_id }}
+          BOT_LOGIN: ${{ inputs.bot_login }}
           DRY_RUN: ${{ inputs.dry_run }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -367,5 +381,28 @@ jobs:
             args+=(--dry-run)
           fi
           for file in .triage/validated/*.json; do
-            node .teamwork/scripts/triage/cli.js apply --in "$file" "${args[@]}"
+            subject="$RUN_ID"
+            if [ "$MODE" = "sweep" ]; then
+              # A sweep has no single triggering subject, so bind each verdict to
+              # a number collect actually selected rather than to the verdict's
+              # own claim.
+              subject="$(node -e '
+                const fs = require("node:fs");
+                const verdict = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                const evidence = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+                const target = verdict.subject.kind === "ci"
+                  ? verdict.subject.runId
+                  : verdict.subject.number;
+                const items = Array.isArray(evidence.items) ? evidence.items : [];
+                if (!items.some((item) => item && item.number === target)) {
+                  console.error("::error::" + process.argv[1] + " targets " + target + ", which collect did not select");
+                  process.exit(1);
+                }
+                process.stdout.write(String(target));
+              ' "$file" .triage/inputs/evidence.json)"
+            fi
+            # `--subject` binds the verdict to the triggering issue/PR number (or
+            # CI run id); `apply` refuses a mismatch before any client call.
+            node .teamwork/scripts/triage/cli.js apply \
+              --in "$file" --subject "$subject" --bot-login "$BOT_LOGIN" "${args[@]}"
           done
