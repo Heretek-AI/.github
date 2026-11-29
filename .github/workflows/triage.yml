@@ -709,6 +709,21 @@ jobs:
               if (subject.kind !== expectedKind) {
                 fail(`verdict ${name} subject.kind must be '${expectedKind}', got '${subject.kind}'`);
               }
+              // Defense in depth: each kind has exactly one identity namespace.
+              // A validated verdict carries these fields, and only null is
+              // canonical for fields that do not identify its subject kind.
+              if (expectedKind === 'ci') {
+                if (subject.number !== null) {
+                  fail(`verdict ${name} subject.number must be null for ci subjects`);
+                }
+              } else {
+                if (subject.runId !== null) {
+                  fail(`verdict ${name} subject.runId must be null for ${expectedKind} subjects`);
+                }
+                if (subject.workflow !== null) {
+                  fail(`verdict ${name} subject.workflow must be null for ${expectedKind} subjects`);
+                }
+              }
 
               let key;
               let boundNumber;
