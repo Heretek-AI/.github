@@ -2,12 +2,12 @@
 
 Agent-assisted triage for the Heretek-AI fleet. A reusable workflow
 (`.github/workflows/triage.yml`) collects bounded evidence about a new issue, a
-pull request, a failed CI run or the open backlog, asks an LLM for a
-schema-shaped verdict, re-validates that verdict, and then applies a small,
-fixed set of GitHub writes: labels, one marker comment and rolling CI tracker
-issues. The caller template
-(`templates/workflows/triage.yml`) owns every event trigger; the reusable
-workflow itself only declares `on: workflow_call`.
+pull request, a failed CI run or the open backlog, asks an LLM for schema-shaped
+structured verdicts, materializes and re-validates them, and then applies a
+small, fixed set of GitHub writes: labels, one marker comment and rolling CI
+tracker issues. The caller template (`templates/workflows/triage.yml`) owns
+every event trigger; the reusable workflow itself only declares
+`on: workflow_call`.
 
 PR code review is **not** part of this capability. `.github/workflows/ocr-review.yml`
 keeps owning diff review, and the triage workflow never reviews a diff.
@@ -21,43 +21,65 @@ keeps owning diff review, and the triage workflow never reviews a diff.
 - It does not remove `needs-human`, and it does not remove classification
   labels once applied.
 - It does not replace `ocr-review.yml`, `ci.yml` or `hygiene.yml`.
-- It does not write files back to the repository; every action goes through the
-  GitHub API from the `apply` job.
+- The reviewer writes no files, and no job commits files back to the caller
+  repository; every GitHub change goes through the API from the `apply` job.
 
 ## Trust model
 
 The workflow is split into three jobs so that the model/review job never holds
 write scope. Untrusted content crosses job boundaries only as uploaded JSON
 artifacts. The write-capable, deterministic `apply` process downloads and reads
-those artifacts as data. Verdict-driven writes require schema validation and
-subject binding; the separate deterministic pass applies only its fixed label
-policy.
+those artifacts as data. Verdict-driven writes require schema validation,
+canonical subject binding, evidence membership and exact coverage; the separate
+deterministic pass applies only its fixed label policy.
 
 | Stage | Who holds it | What it may do |
 | --- | --- | --- |
 | `collect` | untrusted input | Reads this repository's issues, pull requests and workflow runs through a read-only token and writes `.triage/inputs/evidence.json`. It never invokes a model. |
-| `review` | the agent | Reads the evidence artifact, treats it as data, and writes verdict JSON to `.triage/outputs/`. It holds no write-capable token, has no shell, and cannot call arbitrary network endpoints. |
-| `apply` | deterministic code | For a non-empty review, downloads the verdicts and `evidence.json`, requires at least one verdict file (a missing verdict fails the run), and validates each verdict with `cli.js validate` in `Validate verdicts`. `Apply verdicts` then runs `bind_subject` for each verdict against the evidence before calling `cli.js apply --kind <issue\|pr\|ci> --subject <N>` to write the verdict's labels, marker comment and tracker. Validated verdicts are applied first; `Deterministic pass` runs last (`prlabels` for pull requests, `sweep` for sweeps), so sweep demotion is final. For an empty sweep (`item_count == '0'`), `review` and the Download verdicts / Validate verdicts / Apply verdicts steps are skipped, but `apply` still runs the final deterministic `cli.js sweep` demotion pass. |
+| `review` | the agent plus trusted materialization | The agent reads only `.triage/inputs/evidence.json`, treats it as data, and returns a `verdicts` array through synthetic `StructuredOutput`; it writes no files. The trusted `Materialize structured verdicts` step validates the complete result before creating fresh canonical `.triage/outputs/verdict-*.json` files. The job holds only a read-only token, and the agent has no shell or arbitrary network tool. |
+| `apply` | deterministic code | Downloads `evidence.json` and, only after a successful non-empty review, the verdicts. `Validate verdicts` and a complete read-only preflight require exactly one canonically bound verdict per collected subject, with no duplicates or extras, before a separate write loop calls `cli.js apply --kind <issue\|pr\|ci> --subject <N>`. Validated verdicts are applied first; `Deterministic pass` runs last (`prlabels` for pull requests, `sweep` for sweeps). Pull-request and sweep fallback still run when review fails or is skipped; issue and CI require review success. An empty sweep is the only successful no-verdict review path. |
 
 The trust boundary is enforced, not just documented:
 
-- `review` receives `permissions: contents: read` and no other scope, so the
-  workflow token it passes to the action cannot write.
-- The agent's tool allowlist is `--allowedTools Read Write Glob Grep` with a
-  40-turn cap: no shell, so no `git`, no `gh`, no arbitrary network client, and
-  no WebFetch, so the agent's own tools cannot reach the network. The action's
-  host process is separate: `claude-code-action` talks to the model endpoint and
-  to `api.github.com` with the read-only `github_token` it is given.
+- `review` receives a read-only `GITHUB_TOKEN` with `contents: read` and
+  `pull-requests: read`, and no other scope. The pinned action requires the PR
+  read scope for its pre-checkout fork-origin lookup. The token cannot write to
+  GitHub, and the agent cannot publish directly.
+- The agent has only path-scoped `Read` plus the CLI's synthetic
+  `StructuredOutput` tool and a 40-turn cap. Restricted mode, strict MCP
+  configuration, disabled slash commands and explicit disallow rules remove
+  shell, web, subagent, MCP, write and edit tools. A `PreToolUse` read guard
+  permits only the canonical, regular, non-symlink
+  `.triage/inputs/evidence.json`; project settings also deny reads under
+  `.git`, `_actions` and `.teamwork`, and reads outside the working directory.
+  The action's host process is separate: `claude-code-action` talks to the model
+  endpoint and to `api.github.com` with the read-only `github_token` it is given.
 - The prompt instructs the agent to treat every string in `evidence.json` as
   untrusted data and to record attempted prompt injection in the verdict
   (`suspectedInjection: true`).
-- `apply` validates every verdict against the schema in `cli.js validate`
-  before any verdict-driven client call. A verdict that fails validation is
-  never used. A verdict whose subject does not match the triggering issue/PR
-  number (or CI run id) is refused by `apply --subject`.
-- For a sweep, `apply` additionally checks that the verdict's target number was
-  actually selected by `collect` before writing, so a verdict cannot retarget an
-  unrelated issue.
+- Before creating any output, the trusted `Materialize structured verdicts` step
+  validates every structured verdict against the real schema, enforces the
+  canonical subject namespace and mode/trigger identity, checks membership in
+  the collected evidence, and requires exact one-to-one coverage with no
+  duplicates or extras. It refuses symlinked or non-canonical input paths and
+  any pre-existing `.triage/outputs` path (including a symlinked or stale one),
+  so stale outputs cannot be reused.
+  Only after that complete preflight does it create a fresh output directory and
+  canonical verdict files; `Upload verdicts` includes only
+  `.triage/outputs/verdict-*.json`.
+- `apply` repeats schema, canonical-subject, trigger-binding and evidence-
+  membership checks for the complete downloaded set before entering its write
+  loop. A malformed, duplicate, extra, missing or retargeted verdict fails the
+  preflight before any verdict-driven client call, so a later invalid subject
+  cannot cause partial writes. `apply --subject` remains a second binding guard
+  for each write.
+- `apply` runs with `always()` but refuses cancelled runs, unsuccessful
+  collection and org-sync skips. For `pr` and `sweep`, a failed or skipped review
+  does not suppress `apply`: Download verdicts / Validate verdicts / Apply
+  verdicts run only when review succeeded (and the sweep is non-empty), while
+  the deterministic `prlabels` or `sweep` pass still runs. `issue` and `ci` have
+  no deterministic fallback and still require review success. When verdicts are
+  applied, deterministic policy always runs last.
 
 `apply` takes a required `--kind <issue|pr|ci>`; there is no default. The write
 channel is derived from the mode the workflow was called with, never from the
@@ -71,7 +93,7 @@ be written through the issue/PR channel and vice versa.
 | Job | `contents` | `issues` | `pull-requests` | `actions` |
 | --- | --- | --- | --- | --- |
 | `collect` | read | read | read | read |
-| `review` | read | none | none | none |
+| `review` | read | none | read | none |
 | `apply` | read | write | write | none |
 
 The reusable workflow declares `permissions: {}` at workflow level and escalates
@@ -108,10 +130,10 @@ the `mode` input.
 
 | Mode | Caller event | `run_id` | What happens |
 | --- | --- | --- | --- |
-| `issue` | `issues: [opened, edited, reopened]` | issue number | One verdict for the issue; label reconciliation and one marker comment |
-| `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | One agent verdict in `review` for same-repository pull requests; a fork pull request gets no verdict because the action declines it (`allow_fork_prs` defaults to `false`), leaving a red-but-empty check. In `apply` the verdict is validated and subject-bound first, then its labels and one marker comment are written; deterministic `area/*` labelling from changed paths runs last (no model) |
-| `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | Collects the failing run and its jobs, then upserts the rolling tracker issue for that repository and workflow; no labels, no marker comment and no pull request linkage |
-| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | unused (validated if supplied) | Collects up to 25 open issues oldest-first. For a non-empty window, `review` asks the agent for one verdict per collected item and at least one verdict file is required; validated verdicts are applied first through `--kind issue`, then the deterministic `cli.js sweep` pass runs last to demote eligible `needs repro` issues. For an empty window (`item_count == '0'`), `review` and all verdict steps are skipped, while `apply` still runs the final deterministic `cli.js sweep` pass |
+| `issue` | `issues: [opened, edited, reopened]` | issue number | Requests exactly one verdict for the issue; after successful review and complete validation/binding, applies label reconciliation and one marker comment |
+| `pr` | `pull_request_target: [opened, synchronize, reopened, ready_for_review]`, or an `/triage` comment on a pull request | pull request number | Requests exactly one verdict for an eligible same-repository pull request; `allowed_non_write_users: "*"` admits non-write human actors. Forks and bot actors get no agent verdict. Successful verdicts are validated and subject-bound before their labels and marker comment are written; deterministic `area/*` labels from changed paths always run last, including when review fails or is skipped |
+| `ci` | `workflow_run: completed` for a listed workflow whose conclusion is `failure` or `cancelled` | workflow run id | Collects only a same-repository run and its jobs; after successful review and validation, upserts the rolling tracker issue for that repository and workflow. No labels, marker comment or pull request linkage |
+| `sweep` | `schedule` at `17 6 * * *` (daily, 06:17 UTC) | unused (validated if supplied) | Collects up to 25 open issues oldest-first. A non-empty window requires exactly one validated, canonically bound verdict per collected item, with no duplicates or extras, before upload or any verdict-driven write. Successful verdicts are applied first through `--kind issue`; the deterministic `cli.js sweep` pass runs last to demote eligible `needs repro` issues, even if review fails or is skipped. For an empty window (`item_count == '0'`), `review` and all verdict steps are skipped, while `apply` still runs the final deterministic pass |
 
 Notes:
 
@@ -121,12 +143,19 @@ Notes:
 - Fork pull requests are skipped by the agent. `anthropics/claude-code-action`
   defaults `allow_fork_prs` to `false` at the pinned v1.0.290, so for a
   `pull_request_target` opened from a fork the action declines to run before it
-  checks anything out. No verdict is produced and the `pr` check is
-  red-but-empty; a verdict appears only when triage runs from a trusted
+  checks anything out. No agent verdict is produced and the `pr` check is
+  red-but-empty, but `apply` still runs deterministic `prlabels`, so fork pull
+  requests can receive `area/*` labels from changed paths through the fallback.
+  An agent verdict becomes possible only when triage runs from a trusted
   same-repository context, such as a branch in the base repository. This is
   deliberate, not a missing configuration. Because the check is red by design
   for forks, never add `Triage pull request` to the repository's required
   status checks: that would block every fork pull request.
+- `allowed_non_write_users: "*"` allows arbitrary non-write **human** actors,
+  not bots. `allowed_bots` is unset, so an actor GitHub marks as `Bot` produces
+  no agent verdict. For pull requests, deterministic `area/*` labels still run
+  through the fallback, and sweeps retain deterministic demotion; issue and CI
+  modes have no deterministic substitute for a missing verdict.
 - `issues` listens to `edited` as well as `opened` and `reopened`: an edit or a
   reopen is how a reporter supplies a reproduction after an issue was labelled
   `needs repro` without maintainer involvement, and the daily sweep ships no
@@ -137,7 +166,9 @@ Notes:
   repository's workflows by name (`CI`, `Code Quality`, `Hygiene`,
   `OpenCodeReview`, `Semgrep SAST`, `Security Scan`, `Secfoo Security Audit`)
   and excludes `Triage` itself to avoid a feedback loop. A repository with
-  repo-local CI must add its workflow names to that list.
+  repo-local CI must add its workflow names to that list. CI collection accepts
+  only same-repository runs: `collectCi` rejects a run whose `repository` or
+  `head_repository`, when present, differs from the configured repository.
 - `/triage` is accepted only from a commenter whose
   `author_association` is `MEMBER`, `OWNER` or `COLLABORATOR`, and never from a
   bot account.
@@ -224,21 +255,25 @@ Reconciliation rules:
 
 The daily `sweep` run is **not** model-free. The `schedule` trigger uses the
 same three-job structure, with one empty-window exception. When `collect`
-returns at least one item, `review` asks the agent to read the collected items
-and write one verdict per item; the workflow requires at least one verdict file.
-If no verdict file is produced, `review` fails, and malformed verdicts fail
-validation and are never applied. Valid verdicts are applied first through the
-normal `--kind issue` path, which means a non-empty sweep can add labels and the
-rolling marker comment to the issues it reviewed. The deterministic policy pass
-runs last, so sweep demotion is final. When `collect` returns zero items, `review`
-and the Download verdicts / Validate verdicts / Apply verdicts steps are skipped,
-but `apply` still runs the final deterministic `cli.js sweep` demotion pass. A
-bundle marked `limitExceeded` is not an empty sweep: the count step fails before
-publishing `item_count` or uploading partial evidence, so the run fails closed.
+returns at least one item, `review` asks the agent for exactly one verdict per
+collected item. The trusted materializer and then `apply` each perform complete
+preflight: schema validation, canonical subject binding, evidence membership and
+exact one-to-one coverage, with no duplicates or extras. Missing, malformed,
+duplicate, extra or retargeted verdicts fail before upload or any verdict-driven
+write; they are never treated as partial success. Valid verdicts are applied
+first through the normal `--kind issue` path, which means a non-empty sweep can
+add labels and the rolling marker comment to the issues it reviewed. If review
+fails or is skipped, the verdict steps do not run, but `apply` still performs the
+deterministic policy pass. That pass always runs last, so sweep demotion is
+final. When `collect` returns zero items, `review` and the Download verdicts /
+Validate verdicts / Apply verdicts steps are skipped, while `apply` still runs
+the final deterministic `cli.js sweep` pass. A truncated bundle or one marked
+`limitExceeded` is not an empty sweep: the count step fails before publishing
+`item_count` or uploading partial evidence, so the run fails closed.
 
 The deterministic part is a **separate final** pass: `cli.js sweep` runs in
-`apply` after verdict application and demotes eligible `needs repro` issues. It
-never closes anything.
+`apply` after any verdict application and demotes eligible `needs repro` issues.
+It never closes anything.
 
 - **Eligibility and demotion:** `needs repro` must have been present for at least
   **14 days** before an issue is eligible, and a sweep must inspect the issue
@@ -283,14 +318,17 @@ Code action's Anthropic environment:
 | `vars.LLM_MODEL` | `ANTHROPIC_MODEL` |
 | `secrets.LLM_API_KEY` | `ANTHROPIC_AUTH_TOKEN` and the action's `anthropic_api_key` input |
 
-- The selected profile must expose an **Anthropic-compatible** endpoint and an
-  Anthropic-compatible model name. `claude-code-action` speaks the Anthropic
-  Messages API, so a profile that only speaks OpenAI's protocol will fail.
-- **No shipped profile is Anthropic-compatible.** Every profile in
-  `llm-profiles.json` declares `protocol: openai`, so selecting one by name
-  with `bash scripts/set-llm-profile.sh <profile>` cannot satisfy this
-  requirement. Either register a new profile in `llm-profiles.json` with
-  `protocol: anthropic`, or declare the endpoint directly:
+- The selected endpoint and model must actually support the **Anthropic
+  Messages API** expected by `claude-code-action`. A profile that only speaks
+  OpenAI's protocol will fail.
+- **No shipped profile is configured with `protocol: anthropic`.** Every profile
+  in `llm-profiles.json` declares `protocol: openai`. That metadata alone does
+  not prove an endpoint cannot also speak Anthropic, but selecting a profile by
+  name with `bash scripts/set-llm-profile.sh <profile>` does not establish
+  compatibility either; verify the chosen endpoint and model against Anthropic
+  Messages. To declare the intended protocol, either register a new profile in
+  `llm-profiles.json` with `protocol: anthropic`, or declare the endpoint
+  directly:
 
   ```bash
   bash scripts/set-llm-profile.sh --provider <provider> --base-url <url> \
@@ -309,8 +347,9 @@ Code action's Anthropic environment:
 
 **This caller does not propagate automatically.** `scripts/sync-fleet.sh` seeds
 only `hygiene.yml` (from `templates/workflows/hygiene.yml`) and `ocr.yml` (from
-`templates/workflows/ocr.yml`), then bumps reusable-workflow pins. It
-does not copy `templates/workflows/triage.yml`. Installing triage in a
+`templates/workflows/ocr.yml`), then rewrites reusable-workflow pins only for
+repository entries with `actions_enabled == true` and `sync_workflows == true`.
+It does not copy `templates/workflows/triage.yml`. Installing triage in a
 repository is a deliberate, manual change.
 
 To install in a repository:
@@ -330,8 +369,9 @@ To install in a repository:
    (`@0000000000000000000000000000000000000000`) that `templates/workflows/ocr.yml`
    uses, so the unresolved pin is self-evident.
 4. Check the LLM settings are reachable from that repository: the organization
-   `LLM_BASE_URL` and `LLM_MODEL` variables, an Anthropic-compatible profile
-   (none ships by default — see [LLM configuration](#llm-configuration)), and
+   `LLM_BASE_URL` and `LLM_MODEL` variables, an endpoint and model that actually
+   support Anthropic Messages (no shipped profile is configured with
+   `protocol: anthropic` — see [LLM configuration](#llm-configuration)), and
    `LLM_API_KEY` scoped so the repository can read it.
 5. Leave the repository's **Settings → Actions → General → Workflow
    permissions** at the organization default (`read`); do not widen it. `apply`
@@ -356,9 +396,10 @@ To install in a repository:
    Use `dry_run: true` in the caller's `with:` block for a first pass if
    preferred. Let one failing workflow run complete to confirm the tracker, and
    check the next morning that the daily sweep ran.
-8. Once the caller exists, `scripts/sync-fleet.sh` will bump its
-   `Heretek-AI/.github/.github/workflows/triage.yml@<40-hex>` pin like any other
-   org-managed caller — but it still will not create the file.
+8. Once the caller exists, `scripts/sync-fleet.sh` rewrites its
+   `Heretek-AI/.github/.github/workflows/triage.yml@<40-hex>` pin only when the
+   repository entry has `actions_enabled == true` and
+   `sync_workflows == true`. It still does not create the triage caller.
 
 ### `mo-vidia` pilot
 
@@ -368,9 +409,10 @@ To install in a repository:
 2. In `Heretek-AI/mo-vidia`, branch and add `.github/workflows/triage.yml` from
    `templates/workflows/triage.yml`, pinning `uses:` to the `Heretek-AI/.github`
    commit SHA that ships triage.
-3. Confirm the repository can read `LLM_API_KEY` under its scoping and that an
-   Anthropic-compatible profile is configured (see
-   [LLM configuration](#llm-configuration); none ships by default).
+3. Confirm the repository can read `LLM_API_KEY` under its scoping and that the
+   chosen endpoint and model actually support Anthropic Messages (see
+   [LLM configuration](#llm-configuration); no shipped profile is configured
+   with `protocol: anthropic`).
 4. Merge the caller pull request.
 5. Exercise each route: file a test issue (`issues`), comment `/triage` on it
    (the slash command is the cheapest repeatable check), open a trivial pull
@@ -396,27 +438,32 @@ runtime requirement is Node 20+), uses `node:test` only, and touches no network.
 
 ## Known limitations and follow-ups
 
-- **Any pull request author can trigger one bounded agent run.** `review` sets
-  `allowed_non_write_users: "*"` because a username list would exclude exactly
-  the arbitrary authors triage exists for. The action only accepts a list or `*`
-  there. The run is bounded (read-only token, no shell, 40 turns, verdicts
-  re-validated and subject-bound), but on a public repository it still spends
-  model tokens per push. Bound this — a dedicated bot account, a narrower event
-  set, or a per-actor rate limit — before fleet-wide rollout.
+- **Any non-write human author of a same-repository pull request can trigger
+  one bounded agent run.** `review` sets `allowed_non_write_users: "*"` because
+  a username list would exclude exactly the arbitrary authors triage exists
+  for. The action only
+  accepts a list or `*` there; this setting does not admit bot actors, and
+  `allowed_bots` is unset. The run is bounded (read-only token, no shell, 40
+  turns, structured verdicts re-validated, exactly covered and subject-bound),
+  but on a public repository it still spends model tokens per push. Bound this
+  — a dedicated bot account, a narrower event set, or a per-actor rate limit —
+  before fleet-wide rollout.
 - **The concurrency group bounds fan-out, not spend.** The repository-wide
   `triage-${{ github.repository }}` group keeps at most one running plus one
   pending agent run, but it is not a spend cap: an attacker editing one issue in
   a loop can keep the group saturated at roughly one run per run-duration — on
   the order of three runs per hour at the 20-minute review timeout. Bound the
   budget or restrict the trigger before enabling this across the fleet.
-- **Fork pull requests get no agent verdict.** `anthropics/claude-code-action`
-  defaults `allow_fork_prs` to `false` at the pinned v1.0.290, so for a
-  `pull_request_target` opened from a fork the action declines to run and no
-  verdict reaches `apply`. The `pr` check therefore surfaces as red-but-empty
-  for fork pull requests, and the bounded-run statement above applies only to
-  same-repository pull requests. A fork pull request becomes triageable only
-  when a maintainer reruns it from a trusted context, such as a branch in the
-  base repository.
+- **Fork pull requests get no agent verdict, but still get deterministic
+  labels.** `anthropics/claude-code-action` defaults `allow_fork_prs` to `false`
+  at the pinned v1.0.290, so for a `pull_request_target` opened from a fork the
+  action declines to run and no verdict reaches the verdict steps in `apply`.
+  The `pr` check therefore surfaces as red-but-empty for fork pull requests, and
+  the bounded-run statement above applies only to eligible same-repository pull
+  requests. The fallback still runs deterministic `prlabels`, so fork pull
+  requests can receive `area/*` labels from changed paths. An agent verdict
+  becomes possible only when a maintainer reruns triage from a trusted context,
+  such as a branch in the base repository.
 - **`issue_comment` has no PR head ref in its payload.** The caller's
   `chore(org-sync)` title prefix is an early filter only; other titles trigger
   the reusable workflow's API-derived `head.ref` guard. The guard skips a
