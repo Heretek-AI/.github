@@ -245,8 +245,17 @@ function createFakeClient(options) {
         if (delta !== 0) return delta * direction;
         return (left.number - right.number) * direction;
       });
-      const max = Number.isInteger(options.max) ? options.max : list.length;
-      return list.slice(0, max);
+      // Page through the fixture like the REST client does: `max` is the total
+      // row cap, `perPage`/`page`/`maxPages`/`stopWhen` drive the walk. A caller
+      // that asks for only an oldest-first prefix sees the same truncation the
+      // real endpoint would return.
+      return paginateFixture(list, {
+        max: Number.isInteger(options.max) ? options.max : undefined,
+        perPage: options.perPage,
+        maxPages: options.maxPages,
+        page: options.page,
+        stopWhen: options.stopWhen,
+      });
     },
     async getIssueTimeline(number, timelineOptions) {
       const events = timelines.get(Number(number)) || [];

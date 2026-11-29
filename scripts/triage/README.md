@@ -124,6 +124,13 @@ endpoint, the whole page is bounded to 100, and only the newest 20 are kept.
 `commentCount` is the API's true total and `omittedComments` is the true number
 not included, so the agent can see how much it did not read.
 
+Sweep evidence walks the issues endpoint oldest-first one 100-row page at a
+time and drops pull requests **before** counting toward the `maxItems` cap
+(hard maximum 25), so a backlog of older pull requests cannot hide the issue
+backlog. The walk stops as soon as `maxItems` real issues are collected and is
+hard-capped at 10 pages (1000 raw rows) per sweep. `items.length` is the item
+count in the evidence JSON.
+
 ## Sweep
 
 Selection is at most 25 items, oldest-first, with a reserved share for

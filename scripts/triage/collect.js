@@ -14,6 +14,17 @@ const MODES = Object.freeze(['issue', 'pr', 'ci', 'sweep']);
 const DEFAULT_MAX_ITEMS = 25;
 const MAX_SWEEP_ITEMS = 25;
 
+// The issues endpoint returns pull requests and issues interleaved, oldest
+// first, one page per 100 rows. Sweep evidence therefore walks the pages
+// instead of asking for a raw prefix: with 75 old pull requests and 5 real
+// issues, a 75-row prefix contains no issues at all. Pull requests are dropped
+// BEFORE counting toward the item cap, and the walk is hard-bounded at ten
+// pages (1000 raw rows) per sweep, so a repository whose backlog is entirely
+// pull requests still costs a fixed, small number of requests.
+const SWEEP_PAGE_SIZE = 100;
+const SWEEP_MAX_PAGES = 10;
+const SWEEP_MAX_FETCH = SWEEP_PAGE_SIZE * SWEEP_MAX_PAGES;
+
 const LIMITS = Object.freeze({
   body: 4000,
   comment: 1000,
@@ -332,16 +343,35 @@ async function collectSweep(client, maxItems, now) {
       items: [],
     };
   }
-  // The issues endpoint also returns pull requests, so fetch a little more than
-  // the requested cap and filter before slicing.
-  const issues = await client.listIssues({
-    state: 'open',
-    sort: 'created',
-    direction: 'asc',
-    max: Math.min(100, limit * 3),
-  });
-  const items = (Array.isArray(issues) ? issues : [])
-    .filter((issue) => issue && typeof issue === 'object' && !issue.pull_request)
+  // The issues endpoint also returns pull requests. Filter them out page by
+  // page and keep walking until `limit` real issues are collected or the page
+  // budget is exhausted; a fixed raw prefix can be entirely pull requests and
+  // report an empty backlog.
+  const collected = [];
+  const seen = new Set();
+  for (let page = 1; page <= SWEEP_MAX_PAGES; page += 1) {
+    if (collected.length >= limit) break;
+    const batch = await client.listIssues({
+      state: 'open',
+      sort: 'created',
+      direction: 'asc',
+      max: SWEEP_PAGE_SIZE,
+      perPage: SWEEP_PAGE_SIZE,
+      // One request per turn: the caller owns the page walk and its bound.
+      maxPages: 1,
+      page,
+    });
+    const rows = Array.isArray(batch) ? batch : [];
+    for (const issue of rows) {
+      if (!issue || typeof issue !== 'object' || issue.pull_request) continue;
+      if (seen.has(issue.number)) continue;
+      seen.add(issue.number);
+      collected.push(issue);
+    }
+    // A short page is the end of the backlog; further pages would be empty.
+    if (rows.length < SWEEP_PAGE_SIZE) break;
+  }
+  const items = collected
     .sort((left, right) => {
       const leftTime = new Date(left.created_at).getTime();
       const rightTime = new Date(right.created_at).getTime();
@@ -405,6 +435,9 @@ module.exports = {
   MODES,
   DEFAULT_MAX_ITEMS,
   MAX_SWEEP_ITEMS,
+  SWEEP_PAGE_SIZE,
+  SWEEP_MAX_PAGES,
+  SWEEP_MAX_FETCH,
   LIMITS,
   assertRunId,
   clampMaxItems,

@@ -6,6 +6,9 @@ const assert = require('node:assert/strict');
 const {
   MAX_BUNDLE_BYTES,
   LIMITS,
+  SWEEP_MAX_FETCH,
+  SWEEP_MAX_PAGES,
+  SWEEP_PAGE_SIZE,
   assertRunId,
   collectEvidence,
   enforceBundleLimit,
@@ -290,6 +293,101 @@ test('sweep evidence is capped oldest-first and excludes pull requests', async (
   assert.ok(bundle.items.every((item) => item.number !== 500));
   const times = bundle.items.map((item) => new Date(item.createdAt).getTime());
   assert.deepEqual(times, [...times].sort((a, b) => a - b));
+});
+
+test('sweep evidence pages past a large pull-request backlog', async () => {
+  // Reproduced falsifier case: 75 older open pull requests and 5 real issues.
+  // The issues endpoint interleaves both and sorts oldest-first, so the old
+  // fixed `limit * 3` raw prefix contained only pull requests and reported an
+  // empty backlog.
+  const rows = [];
+  for (let index = 0; index < 75; index += 1) {
+    rows.push({
+      number: index + 1,
+      title: `pull ${index + 1}`,
+      created_at: new Date(Date.UTC(2024, 0, 1 + index)).toISOString(),
+      pull_request: { url: `https://example.test/pulls/${index + 1}` },
+    });
+  }
+  for (let index = 0; index < 5; index += 1) {
+    rows.push({
+      number: 76 + index,
+      title: `issue ${index}`,
+      created_at: new Date(Date.UTC(2025, 0, 1 + index)).toISOString(),
+    });
+  }
+
+  const client = createFakeClient({ issues: rows });
+  const bundle = await collectEvidence({ mode: 'sweep', client, maxItems: 25, now: NOW });
+
+  assert.equal(bundle.items.length, 5, 'the issue backlog is not empty');
+  assert.deepEqual(bundle.items.map((item) => item.number), [76, 77, 78, 79, 80]);
+  assert.equal(bundle.maxItems, 25, 'the item cap is preserved');
+  assert.ok(bundle.items.every((item) => item.state === 'open'));
+
+  const scans = client.calls.filter((call) => call.method === 'listIssues');
+  assert.ok(scans.length >= 1, 'the backlog is scanned');
+  assert.ok(
+    scans.every((call) => call.args[0].max <= SWEEP_PAGE_SIZE),
+    'each scan request stays within one page',
+  );
+  assert.deepEqual(scans.map((call) => call.args[0].page), scans.map((_, index) => index + 1));
+});
+
+test('sweep evidence paginates when pull requests are interleaved throughout', async () => {
+  const rows = [];
+  const issueNumbers = [];
+  for (let index = 0; index < 150; index += 1) {
+    const createdAt = new Date(Date.UTC(2024, 0, 1) + index * 60000).toISOString();
+    rows.push({
+      number: index + 1,
+      title: `pull ${index + 1}`,
+      created_at: createdAt,
+      pull_request: { url: `https://example.test/pulls/${index + 1}` },
+    });
+    if (index % 12 === 0) {
+      const issueNumber = 1001 + issueNumbers.length;
+      issueNumbers.push(issueNumber);
+      rows.push({
+        number: issueNumber,
+        title: `issue at ${index}`,
+        created_at: createdAt,
+      });
+    }
+  }
+
+  const client = createFakeClient({ issues: rows });
+  const bundle = await collectEvidence({ mode: 'sweep', client, maxItems: 25, now: NOW });
+
+  const scans = client.calls.filter((call) => call.method === 'listIssues');
+  assert.equal(scans.length, 2, 'the first page is not enough, so the next page is requested');
+  assert.deepEqual(scans.map((call) => call.args[0].page), [1, 2]);
+  assert.equal(bundle.items.length, issueNumbers.length, 'every issue is found despite interleaving');
+  assert.deepEqual(bundle.items.map((item) => item.number), issueNumbers, 'oldest-first item order is preserved');
+  assert.ok(
+    bundle.items.every((item) => issueNumbers.includes(item.number)),
+    'no pull request leaks into items',
+  );
+});
+
+test('sweep evidence stops at the page cap when the backlog is only pull requests', async () => {
+  const rows = [];
+  for (let index = 0; index < 2000; index += 1) {
+    rows.push({
+      number: index + 1,
+      title: `pull ${index + 1}`,
+      created_at: new Date(Date.UTC(2023, 0, 1) + index * 60000).toISOString(),
+      pull_request: { url: `https://example.test/pulls/${index + 1}` },
+    });
+  }
+
+  const client = createFakeClient({ issues: rows });
+  const bundle = await collectEvidence({ mode: 'sweep', client, maxItems: 25, now: NOW });
+
+  assert.deepEqual(bundle.items, []);
+  const scans = client.calls.filter((call) => call.method === 'listIssues');
+  assert.equal(scans.length, SWEEP_MAX_PAGES, 'the total fetch is bounded by the hard page cap');
+  assert.equal(scans.length * SWEEP_PAGE_SIZE, SWEEP_MAX_FETCH);
 });
 
 test('unknown modes are rejected', async () => {

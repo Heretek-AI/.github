@@ -234,10 +234,18 @@ function createClient(options) {
       return request('PATCH', issueRoute(number), { body: { body } });
     },
 
+    // perPage/page/maxPages/stopWhen are forwarded so a caller can walk the
+    // oldest-first pages itself instead of asking for a single prefix. The
+    // issues endpoint interleaves pull requests, so one page can yield zero
+    // usable rows and a prefix cap can hide the whole issue backlog.
     listIssues(options) {
       const opts = options || {};
       return paginate(`/repos/${owner}/${repo}/issues`, {
         max: opts.max,
+        perPage: opts.perPage,
+        maxPages: opts.maxPages,
+        page: opts.page,
+        stopWhen: opts.stopWhen,
         query: {
           state: opts.state || 'open',
           sort: opts.sort || 'created',
