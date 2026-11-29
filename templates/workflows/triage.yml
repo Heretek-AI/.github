@@ -24,8 +24,10 @@ name: Triage
 #   schedule          -> mode sweep  (daily, oldest-first backlog)
 #
 # Fork pull requests: the reusable workflow's review job runs
-# anthropics/claude-code-action with its default `allow_fork_prs: false`, so
-# for a `pull_request_target` opened from a fork the action declines to run.
+# anthropics/claude-code-action with its default `allow_fork_prs: false`. Its
+# read-only `pull-requests: read` scope satisfies the action's pre-checkout
+# fork-origin API check, including `/triage` on a PR issue_comment; for a
+# `pull_request_target` opened from a fork the action then declines to run.
 # The `pr` check is therefore red but performs no triage for fork PRs; it is
 # meaningful only for same-repository PRs, whose action token belongs to the
 # base repository. This is deliberate, not a missing configuration.
@@ -50,7 +52,7 @@ name: Triage
 # LLM_API_KEY must be an Anthropic-compatible endpoint key (see the reusable
 # workflow header) and must be scoped to public repositories.
 
-on: # zizmor: ignore[dangerous-triggers] pull_request_target and workflow_run are required routing triggers; the reusable workflow never checks out PR code and the review job holds only a read-only contents: read token.
+on: # zizmor: ignore[dangerous-triggers] pull_request_target and workflow_run are required routing triggers; the reusable workflow never checks out PR code and the review job holds only read-only contents/pull-requests scopes.
   issues:
     types: [opened, edited, reopened]
 
