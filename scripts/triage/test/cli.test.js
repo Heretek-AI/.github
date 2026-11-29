@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 const { parseArgs, main, UsageError } = require('../cli');
 const { createFakeFetch } = require('./helpers/fake-fetch');
@@ -300,6 +301,29 @@ test('--in larger than 1 MiB exits non-zero with a clear message', async (t) => 
 
   assert.equal(code, 1);
   assert.match(captured.err.join(''), /larger than 1048576 bytes/);
+});
+
+test('--in rejects a directory or FIFO as a usage error without opening it', { timeout: 5000 }, async (t) => {
+  const base = await makeTempDir(t);
+  const captured = io(undefined, { baseDir: base });
+
+  await fs.mkdir(path.join(base, 'subdir'));
+  assert.equal(await main(['validate', '--in', 'subdir'], captured.options), 2);
+  assert.match(captured.err.join(''), /--in must be a regular file/);
+
+  // A FIFO would block open() forever if it were not rejected by lstat first.
+  const fifo = path.join(base, 'pipe.json');
+  let hasFifo = false;
+  try {
+    execFileSync('mkfifo', [fifo]);
+    hasFifo = true;
+  } catch (error) {
+    // Non-POSIX host: the lstat regular-file guard still covers the path.
+  }
+  if (hasFifo) {
+    assert.equal(await main(['validate', '--in', 'pipe.json'], captured.options), 2);
+    assert.match(captured.err.join(''), /--in must be a regular file/);
+  }
 });
 
 test('--in and --out stay inside the base directory and refuse symlinks', async (t) => {

@@ -11,7 +11,14 @@
 const { clampMaxItems, MAX_SWEEP_ITEMS } = require('./collect');
 
 const DEMOTE_AFTER_DAYS = 14;
-const TIMELINE_MAX = 100;
+// The timeline endpoint is ascending and has no reverse order. A single 100
+// event page is not the event log: a needs-repro label applied after 100 prior
+// events would be invisible. Page through a bounded prefix instead, and treat
+// "budget exhausted before the label event" as unknown rather than falling back
+// to updated_at as if it were the label age.
+const TIMELINE_PAGE_SIZE = 100;
+const TIMELINE_MAX_PAGES = 10;
+const TIMELINE_MAX = TIMELINE_PAGE_SIZE * TIMELINE_MAX_PAGES;
 const ISSUE_LIST_FACTOR = 3;
 const ISSUE_LIST_MAX = 100;
 const REPRO_LABEL = 'needs repro';
@@ -114,12 +121,19 @@ function findNeedsReproLabeledAt(events) {
   return null;
 }
 
-// Prefer the moment the label was applied. If the timeline is unavailable, fall
-// back to updated_at (label changes touch it) and finally created_at, so the
-// sweep still works against a minimal API surface.
-function resolveReproAnchor(events, issue) {
+// Prefer the moment the label was applied. If the timeline is unavailable (or
+// genuinely complete but carries no label event), fall back to updated_at
+// (label changes touch it) and finally created_at. When the bounded timeline
+// budget was exhausted without finding the label event, the age is unknown:
+// returning null here would be indistinguishable from "no evidence", but
+// substituting updated_at would silently turn "14 days with the label" into
+// "14 days of inactivity". The caller skips demotion and reports the cap.
+function resolveReproAnchor(events, issue, timeline) {
   const labeledAt = findNeedsReproLabeledAt(events);
   if (labeledAt !== null) return { since: labeledAt, basis: 'label-event' };
+  if (timeline && timeline.capped === true) {
+    return { since: null, basis: 'unknown-capped', capped: true };
+  }
   for (const [basis, value] of [
     ['updated-at', issue && (issue.updated_at || issue.updatedAt)],
     ['created-at', issue && (issue.created_at || issue.createdAt)],
@@ -128,6 +142,27 @@ function resolveReproAnchor(events, issue) {
     if (Number.isFinite(new Date(value).getTime())) return { since: value, basis };
   }
   return null;
+}
+
+// Fetch the ascending timeline in bounded pages. `capped` means we stopped at
+// the budget (TIMELINE_MAX_PAGES full pages) rather than at the end of the
+// timeline, so a missing label event in the prefix is not evidence of absence.
+async function fetchTimeline(client, number) {
+  if (typeof client.getIssueTimeline !== 'function') {
+    return { events: [], capped: false, available: false };
+  }
+  try {
+    const events = await client.getIssueTimeline(number, {
+      max: TIMELINE_MAX,
+      perPage: TIMELINE_PAGE_SIZE,
+      maxPages: TIMELINE_MAX_PAGES,
+    });
+    if (!Array.isArray(events)) return { events: [], capped: false, available: false };
+    return { events, capped: events.length >= TIMELINE_MAX, available: true };
+  } catch (error) {
+    // Timeline is optional evidence; fall back to updated_at/created_at.
+    return { events: [], capped: false, available: false };
+  }
 }
 
 function ageInDays(since, now) {
@@ -146,16 +181,21 @@ async function runSweep(input) {
   const limit = clampMaxItems(options.maxItems, MAX_SWEEP_ITEMS);
   const now = options.now === undefined ? new Date() : options.now;
   const dryRun = options.dryRun === true;
+  // A zero-item sweep must do no work at all, not two bounded list calls.
+  if (limit === 0) {
+    return { ok: true, dryRun, maxItems: 0, inspected: 0, demoted: 0, actions: [] };
+  }
   const listMax = listBound(limit);
 
   // Two independent, bounded discovery windows:
   //  1. needs-repro candidates fetched directly by label, so an arbitrarily
   //     large backlog of older needs-triage issues can never hide them; the
   //     demotion budget is therefore guaranteed regardless of issue age order.
-  //     created-asc is sufficient ordering: a stale anchor (label event,
-  //     updated_at or created_at) is always older than 14 days and cannot be
-  //     older than the issue's own created_at, so every stale candidate sorts
-  //     ahead of every non-stale one and lands inside the prefix.
+  //     created-asc is NOT a staleness order: an older non-stale needs-repro
+  //     issue can occupy a slot ahead of a newer stale one. The label-scoped
+  //     window is still bounded, so a pathological set of young needs-repro
+  //     issues can delay (not permanently hide) demotion; the next sweep picks
+  //     them up as they age.
   //  2. the general oldest-first window that supplies needs-triage work.
   // Both queries are capped by listMax (<= ISSUE_LIST_MAX), so total work is
   // bounded at 2 * ISSUE_LIST_MAX items regardless of backlog size.
@@ -183,16 +223,17 @@ async function runSweep(input) {
       continue;
     }
 
-    let events = [];
-    if (typeof client.getIssueTimeline === 'function') {
-      try {
-        events = await client.getIssueTimeline(issue.number, { max: TIMELINE_MAX, perPage: 100 });
-      } catch (error) {
-        // Timeline is optional evidence; fall back to updated_at/created_at.
-        events = [];
-      }
+    const timeline = await fetchTimeline(client, issue.number);
+    const anchor = resolveReproAnchor(timeline.events, issue, timeline);
+    if (anchor !== null && anchor.capped === true) {
+      actions.push({
+        number: issue.number,
+        action: 'skipped',
+        reason: 'timeline-capped',
+        ageBasis: 'unknown-capped',
+      });
+      continue;
     }
-    const anchor = resolveReproAnchor(events, issue);
     if (anchor === null) {
       actions.push({ number: issue.number, action: 'skipped', reason: 'no-label-evidence' });
       continue;
@@ -232,6 +273,8 @@ async function runSweep(input) {
 
 module.exports = {
   DEMOTE_AFTER_DAYS,
+  TIMELINE_PAGE_SIZE,
+  TIMELINE_MAX_PAGES,
   TIMELINE_MAX,
   REPRO_LABEL,
   TRIAGE_LABEL,
@@ -240,6 +283,7 @@ module.exports = {
   selectSweepItems,
   findNeedsReproLabeledAt,
   resolveReproAnchor,
+  fetchTimeline,
   ageInDays,
   runSweep,
 };

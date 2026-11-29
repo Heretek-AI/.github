@@ -78,6 +78,15 @@ test('neutralize escapes markdown headings, links and images', () => {
   assert.ok(html.includes('&lt;img'));
 });
 
+test('neutralize breaks bare autolinks that need no markdown syntax', () => {
+  const scheme = neutralize('see https://evil.example/pixel and http://evil.example/x', 500);
+  assert.equal(scheme.includes('://'), false, 'no scheme may stay contiguous');
+  assert.ok(scheme.includes('evil.example'), 'the visible text survives');
+
+  const www = neutralize('visit www.evil.example today', 500);
+  assert.equal(/\bwww\./i.test(www), false, 'no www. prefix may stay contiguous');
+});
+
 test('neutralize escapes setext heading underlines', () => {
   for (const underline of ['===', '---', '=======', '-----']) {
     const neutralized = neutralize(`Heading\n${underline}`, 500);

@@ -54,6 +54,12 @@ function neutralize(text, maxLen) {
   // Break @mentions with a zero-width space (inserted after stripping so the
   // insertion survives).
   value = value.replace(/@/g, '@\u200B');
+  // A bare URL is autolinked by GitHub even though it contains no markdown
+  // link syntax, so escaping `[`/`]`/`(`/`)` is not enough. Break the scheme
+  // and the `www.` prefix with a zero-width space so no autolink literal
+  // matches. The characters are inserted after the strip pass so they survive.
+  value = value.replace(/([A-Za-z][A-Za-z0-9+.-]*):\/\//g, '$1:\u200B//');
+  value = value.replace(/\bwww\./gi, 'www\u200B.');
   // Escape markdown so a reason cannot become a heading, link, image or code.
   value = value.replace(MARKDOWN_PATTERN, '\\$1');
   // ATX headings (`#`) are escaped above, but a line of only `-` or `=` under a

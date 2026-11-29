@@ -270,6 +270,66 @@ test('sweep skips needs repro when no age evidence exists', async () => {
   assert.equal(result.actions[0].reason, 'no-label-evidence');
 });
 
+test('a needs-repro label event past the first timeline page is still found', async () => {
+  const events = [];
+  for (let index = 0; index < 120; index += 1) {
+    events.push({ event: 'commented', created_at: '2026-09-01T00:00:00Z' });
+  }
+  events.push({ event: 'labeled', label: { name: 'needs repro' }, created_at: '2026-10-01T00:00:00Z' });
+  for (let index = 0; index < 79; index += 1) {
+    events.push({ event: 'commented', created_at: '2026-11-27T00:00:00Z' });
+  }
+
+  const client = createFakeClient({
+    issues: [issue(1, '2026-09-01T00:00:00Z', ['needs repro'], { updated_at: '2026-11-28T00:00:00Z' })],
+    timeline: { 1: events },
+  });
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW });
+
+  assert.equal(events.length, 200);
+  const action = result.actions.find((entry) => entry.number === 1);
+  assert.equal(action.action, 'demoted', 'the far label event anchors the age');
+  assert.equal(action.ageBasis, 'label-event');
+  assert.equal(client.labelNames(1).includes('needs triage'), true);
+  assert.equal(client.labelNames(1).includes('needs repro'), false);
+
+  // The fake honours pagination: reaching event 120 needs a second page.
+  const timelineCalls = client.calls.filter((call) => call.method === 'getIssueTimeline');
+  assert.ok(timelineCalls.length >= 2, `expected paginated timeline reads, saw ${timelineCalls.length}`);
+});
+
+test('a capped timeline without a label event is unknown, not updated_at', async () => {
+  const events = Array.from({ length: 1000 }, () => ({
+    event: 'commented',
+    created_at: '2026-09-01T00:00:00Z',
+  }));
+
+  const client = createFakeClient({
+    issues: [issue(1, '2026-09-01T00:00:00Z', ['needs repro'], { updated_at: '2026-11-28T00:00:00Z' })],
+    timeline: { 1: events },
+  });
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW });
+
+  const action = result.actions.find((entry) => entry.number === 1);
+  assert.equal(result.demoted, 0, 'a capped scan must not demote on a guessed age');
+  assert.equal(action.action, 'skipped');
+  assert.equal(action.reason, 'timeline-capped');
+  assert.equal(action.ageBasis, 'unknown-capped');
+  assert.equal(client.labelNames(1).includes('needs repro'), true);
+});
+
+test('maxItems 0 performs no discovery or timeline calls', async () => {
+  const client = createFakeClient({ issues: [issue(1, '2026-01-01T00:00:00Z', ['needs triage'])] });
+  const result = await runSweep({ client, maxItems: 0, now: NOW });
+
+  assert.equal(result.inspected, 0);
+  assert.equal(result.demoted, 0);
+  assert.equal(result.actions.length, 0);
+  assert.equal(client.calls.filter((call) => call.method === 'listIssues').length, 0);
+});
+
 test('sweep never closes an issue', async () => {
   const client = createFakeClient({
     issues: [issue(1, '2026-10-01T00:00:00Z', ['needs repro'])],

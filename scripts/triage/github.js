@@ -151,9 +151,15 @@ function createClient(options) {
     // can stop the scan as soon as it appears instead of paging the whole
     // thread. The predicate sees the accumulated items.
     const stopWhen = typeof opts.stopWhen === 'function' ? opts.stopWhen : null;
+    // Some callers need a specific page rather than the prefix: issue comments
+    // are oldest-first, so keeping the newest N means starting at the last
+    // page. `page` is the first page fetched and `maxPages` counts fetches.
+    const startPage = Number.isInteger(opts.page) && opts.page > 0 ? opts.page : 1;
     const items = [];
-    let page = 1;
-    while (items.length < max && page <= maxPages) {
+    let page = startPage;
+    let pages = 0;
+    while (items.length < max && pages < maxPages) {
+      pages += 1;
       const batch = await request('GET', route, {
         query: Object.assign({}, opts.query, { per_page: perPage, page }),
         accept: opts.accept,

@@ -20,12 +20,13 @@ const { AREA_LABELS } = require('./pr-checks');
 const { TRIAGE_COMMENT_MARKER, buildTriageComment, isBotAuthor } = require('./markers');
 const { upsertTracker } = require('./tracker');
 
-// The marker comment is found by scanning the thread newest-to-oldest, but the
-// scan must not cost one request per page of a flooded thread. The scan stops
-// as soon as the bot's own marker appears and is capped at a small page budget.
-// Six pages (600 comments) still cover the S2 guarantee: a marker past position
-// 500 is located, while a thread of thousands of comments cannot inflate the
-// per-apply request count beyond this budget.
+// The comments endpoint is oldest-first, so the scan reads the first pages of
+// the thread. It must not cost one request per page of a flooded thread: the
+// scan stops as soon as the bot's own marker appears and is capped at a small
+// page budget. Six pages (600 comments) still cover the S2 guarantee: a marker
+// past position 500 is located, while a thread of thousands of comments cannot
+// inflate the per-apply request count beyond this budget. A marker older than
+// the budget is not found (documented residual, bounded by design).
 const COMMENTS_PER_PAGE = 100;
 const COMMENT_SCAN_MAX_PAGES = 6;
 const COMMENT_SCAN_MAX = COMMENTS_PER_PAGE * COMMENT_SCAN_MAX_PAGES;

@@ -129,6 +129,20 @@ test('the client token is not enumerable', () => {
   assert.ok(!({ ...client }).token);
 });
 
+test('pagination can start at the last page for a bounded tail fetch', async () => {
+  const fetchImpl = createFakeFetch((call) => {
+    if (call.query.page === '2') {
+      return [{ id: 101 }, { id: 102 }];
+    }
+    return [{ id: 1 }, { id: 2 }];
+  });
+  const client = createClient({ repository: REPO, token: 't', fetchImpl });
+  const comments = await client.listComments(5, { perPage: 2, max: 2, page: 2, maxPages: 1 });
+
+  assert.deepEqual(comments.map((comment) => comment.id), [101, 102]);
+  assert.deepEqual(fetchImpl.calls.map((call) => call.query.page), ['2']);
+});
+
 test('updateIssueBody sends only a body patch', async () => {
   const fetchImpl = createFakeFetch(() => ({ number: 5, body: 'new' }));
   const client = createClient({ repository: REPO, token: 't', fetchImpl });

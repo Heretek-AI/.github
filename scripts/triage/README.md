@@ -43,11 +43,12 @@ directory, or `TRIAGE_BASE_DIR`). Absolute paths, `..`, and symlinks that leave
 that directory are rejected with exit code 2. `collect` only ever writes
 `<out>/evidence.json`.
 
-`--in` is capped at 1 MiB: larger files exit non-zero with a "larger than
-1048576 bytes" message instead of being read into memory. Reads open with
-`O_NOFOLLOW` and `fstat` the resulting handle (regular file, size cap); writes
-open with `O_NOFOLLOW` too. That closes the final-component swap between the
-containment `lstat` and the open. The residual TOCTOU is a *parent directory*
+An existing `--in`/`--out` target must be a regular file. A directory, device
+or FIFO is a usage error (exit 2) and is rejected before any `open()`, so a FIFO
+cannot block the process. Reads open with `O_NOFOLLOW | O_NONBLOCK` and `fstat`
+the resulting handle (regular file, size cap); writes open with `O_NOFOLLOW`
+too. That closes the final-component swap between the containment `lstat` and
+the open. The residual TOCTOU is a *parent directory*
 being replaced with a symlink between the `lstat` walk and the open; closing
 that would require `openat2` with `RESOLVE_BENEATH` (Linux 5.6+), which Node
 does not expose portably, so it is documented rather than silently assumed
@@ -95,7 +96,9 @@ never discovered from the API.
   comment thread is scanned page by page within a fixed budget of 6 pages
   (600 comments), and the scan stops as soon as the bot's own marker appears.
   That keeps the guarantee that a marker past position 500 is still found while
-  a flooded thread cannot inflate the per-apply request count.
+  a flooded thread cannot inflate the per-apply request count. A marker older
+  than the 600-comment budget is not found; the budget is deliberate and
+  documented rather than a silent "scan the whole thread" claim.
 - `<!-- teamwork:ci-tracker:<workflow> -->` - one rolling tracker issue per
   repository per workflow. The fallback scan is newest-first and bounded, so a
   recently updated tracker is found even when the repository has hundreds of
@@ -109,7 +112,28 @@ counts, so a user who pre-comments the marker cannot hijack dedupe.
 Evidence text is neutralised before it is rendered: HTML is escaped, `@`
 mentions are broken, Unicode bidi and zero-width characters are stripped, and
 markdown syntax is escaped — including ATX (`#`) headings and setext (`-`/`=`)
-heading underlines, links and images.
+heading underlines, links and images. Bare `scheme://` URLs and `www.` prefixes
+are also broken with an inserted zero-width character, because GitHub autolinks
+them even without markdown link syntax.
+
+## Evidence bundles
+
+Issue evidence fetches the **newest** comments, not an oldest-first prefix: the
+`issue.comments` count selects the last page of the oldest-first comments
+endpoint, the whole page is bounded to 100, and only the newest 20 are kept.
+`commentCount` is the API's true total and `omittedComments` is the true number
+not included, so the agent can see how much it did not read.
+
+## Sweep
+
+Selection is at most 25 items, oldest-first, with a reserved share for
+`needs repro` candidates fetched independently by label. Demotion to
+`needs triage` happens after 14 days **with the label**. The timeline is
+paginated in bounded 100-event pages (up to 10 pages); if the budget is
+exhausted before a `needs repro` label event is found, the item is skipped with
+`ageBasis: "unknown-capped"` instead of silently substituting `updated_at`,
+which measures inactivity rather than label age. A zero-item sweep performs no
+API calls.
 
 ## Modules
 

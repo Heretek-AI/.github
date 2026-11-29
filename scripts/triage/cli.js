@@ -179,18 +179,28 @@ async function resolveContainedPath(io, inputPath, purpose) {
     throw new UsageError(`--${purpose} must stay inside ${base}`);
   }
   let current = base;
+  let finalStat = null;
   for (const part of relative.split(path.sep).filter((entry) => entry !== '')) {
     current = path.join(current, part);
     let stat;
     try {
       stat = await fs.lstat(current);
     } catch (error) {
+      // A missing final component is fine: --in reports "cannot read" (exit 1)
+      // and --out creates it. A missing parent is also left to the later open.
       if (error && error.code === 'ENOENT') return resolved;
-      throw error;
+      throw new UsageError(`--${purpose} path is invalid: ${path.relative(base, current)}`);
     }
     if (stat.isSymbolicLink()) {
       throw new UsageError(`--${purpose} must not traverse a symlink: ${path.relative(base, current)}`);
     }
+    finalStat = stat;
+  }
+  // An existing --in/--out target must be a regular file. A directory is a
+  // usage error (not an unreadable input), and a FIFO would block the open
+  // forever, so both are refused here before any open() call.
+  if (finalStat !== null && !finalStat.isFile()) {
+    throw new UsageError(`--${purpose} must be a regular file: ${path.relative(base, resolved)}`);
   }
   return resolved;
 }
@@ -201,11 +211,16 @@ async function resolveContainedPath(io, inputPath, purpose) {
 // and the open. A bounded read later rejects a file that grows past the cap.
 const MAX_INPUT_BYTES = 1024 * 1024;
 const NOFOLLOW = FS_CONSTANTS.O_NOFOLLOW || 0;
+// O_NONBLOCK closes the last FIFO race: containment rejects an existing FIFO by
+// lstat, but a path swapped after that check would still block open() without
+// it. The descriptor is only read/written after `stat()` confirms a regular
+// file, and non-blocking regular-file I/O behaves normally.
+const NONBLOCK = FS_CONSTANTS.O_NONBLOCK || 0;
 
 async function readJsonFile(file) {
   let handle;
   try {
-    handle = await fs.open(file, FS_CONSTANTS.O_RDONLY | NOFOLLOW);
+    handle = await fs.open(file, FS_CONSTANTS.O_RDONLY | NOFOLLOW | NONBLOCK);
   } catch (error) {
     throw new Error(`cannot read ${file}: ${error.message}`);
   }
@@ -244,7 +259,7 @@ async function writeJsonFile(file, value) {
   await fs.mkdir(directory, { recursive: true });
   const handle = await fs.open(
     file,
-    FS_CONSTANTS.O_WRONLY | FS_CONSTANTS.O_CREAT | FS_CONSTANTS.O_TRUNC | NOFOLLOW,
+    FS_CONSTANTS.O_WRONLY | FS_CONSTANTS.O_CREAT | FS_CONSTANTS.O_TRUNC | NOFOLLOW | NONBLOCK,
   );
   try {
     await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8');

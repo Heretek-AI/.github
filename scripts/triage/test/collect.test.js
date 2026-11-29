@@ -140,6 +140,67 @@ test('issue comments keep the most recent bounded slice', async () => {
   assert.equal(bundle.comments[bundle.comments.length - 1].body, 'comment 24');
 });
 
+test('issue evidence keeps the newest comments from the last page, not the oldest prefix', async () => {
+  const comments = Array.from({ length: 200 }, (_, index) => ({
+    id: 1001 + index,
+    body: `comment ${1001 + index}`,
+    user: { login: 'u' },
+    created_at: '2026-11-01T00:00:00Z',
+  }));
+  const client = createFakeClient({
+    issues: [{ number: 9, title: 'busy issue', body: 'b' }],
+    comments: { 9: comments },
+  });
+
+  const bundle = await collectEvidence({ mode: 'issue', client, number: 9, now: NOW });
+
+  assert.equal(bundle.commentCount, 200, 'the true total comes from the issue payload');
+  assert.equal(bundle.omittedComments, 180);
+  assert.equal(bundle.commentsTruncated, true);
+  assert.equal(bundle.comments.length, LIMITS.comments);
+  assert.equal(bundle.comments[0].id, 1181, 'the oldest kept comment is in the newest 20');
+  assert.equal(bundle.comments[bundle.comments.length - 1].id, 1200, 'the newest comment is kept');
+  assert.deepEqual(
+    bundle.comments.map((comment) => comment.id),
+    Array.from({ length: LIMITS.comments }, (_, index) => 1181 + index),
+  );
+
+  const calls = client.calls.filter((call) => call.method === 'listComments');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].args[1].page, 2, 'the last page is requested, not page 1');
+});
+
+test('issue evidence with no declared comment count still reports what it fetched', async () => {
+  const comments = Array.from({ length: 25 }, (_, index) => ({
+    id: index + 1,
+    body: `comment ${index}`,
+    user: { login: 'u' },
+  }));
+  const client = createFakeClient({
+    issues: [{ number: 10, title: 't', body: 'b' }],
+    comments: { 10: comments },
+  });
+  const getIssue = client.getIssue.bind(client);
+  client.getIssue = async (number) => {
+    const issue = await getIssue(number);
+    delete issue.comments;
+    return issue;
+  };
+
+  // An unknown count addresses page 1 and reports the fetched total honestly.
+  const bundle = await collectEvidence({ mode: 'issue', client, number: 10, now: NOW });
+  assert.equal(bundle.commentCount, 25);
+  assert.equal(bundle.omittedComments, 5);
+});
+
+test('sweep collection with maxItems 0 performs no list calls', async () => {
+  const client = createFakeClient({ issues: [] });
+  const bundle = await collectEvidence({ mode: 'sweep', client, maxItems: 0, now: NOW });
+  assert.equal(bundle.items.length, 0);
+  assert.equal(bundle.maxItems, 0);
+  assert.equal(client.calls.filter((call) => call.method === 'listIssues').length, 0);
+});
+
 test('pr evidence includes deterministic signals and bounded files', async () => {
   const client = createFakeClient({
     pulls: {

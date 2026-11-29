@@ -199,7 +199,6 @@ test('a marker comment past the first 500 comments is found (no duplicate post)'
   const client = createFakeClient({
     issues: [{ number: 5, labels: ['needs triage'] }],
     comments: { 5: comments },
-    enforceListCommentsMax: true,
   });
 
   const result = await apply({ verdict: verdict(), client, now: NOW });
@@ -226,7 +225,6 @@ test('a flooded thread stays inside the comment request budget and still finds a
   const client = createFakeClient({
     issues: [{ number: 5, labels: ['needs triage'] }],
     comments: { 5: flood },
-    enforceListCommentsMax: true,
   });
 
   const result = await apply({ verdict: verdict(), client, now: NOW });
@@ -251,7 +249,6 @@ test('the comment scan stops at the first owned marker instead of reading the th
   const client = createFakeClient({
     issues: [{ number: 5, labels: ['needs triage'] }],
     comments: { 5: comments },
-    enforceListCommentsMax: true,
   });
 
   const result = await apply({ verdict: verdict(), client, now: NOW });
