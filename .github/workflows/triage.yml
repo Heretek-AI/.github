@@ -546,6 +546,8 @@ jobs:
       - name: Materialize structured verdicts
         env:
           EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
+          MODE: ${{ inputs.mode }}
+          RUN_ID: ${{ inputs.run_id }}
         run: |
           set -euo pipefail
           node <<'NODE'
@@ -556,6 +558,117 @@ jobs:
           function fail(message) {
             console.error(`::error::${message}`);
             process.exit(1);
+          }
+
+          function inspectRealDirectory(relative, description) {
+            let stat;
+            let resolved;
+            try {
+              stat = fs.lstatSync(relative);
+              if (!stat.isDirectory() || stat.isSymbolicLink()) {
+                fail(`${description} must be a real directory, not a symlink or other file type`);
+              }
+              resolved = fs.realpathSync(relative);
+            } catch (error) {
+              fail(`cannot inspect ${description}: ${error.message}`);
+            }
+            return resolved;
+          }
+
+          // Read-only evidence preflight. Nothing below creates the output
+          // directory until mode, completeness, canonical subject coverage and
+          // the absence of any pre-existing output path have all been proved.
+          const mode = process.env.MODE || '';
+          if (!['issue', 'pr', 'ci', 'sweep'].includes(mode)) {
+            fail(`unsupported or missing triage mode '${mode}'`);
+          }
+          const rawRunId = process.env.RUN_ID || '';
+          const runId = /^[1-9][0-9]*$/.test(rawRunId) ? Number(rawRunId) : null;
+          if (mode !== 'sweep' && (runId === null || !Number.isSafeInteger(runId))) {
+            fail(`mode ${mode} requires a positive run_id`);
+          }
+
+          const triageRoot = inspectRealDirectory('.triage', '.triage');
+          const inputsRoot = inspectRealDirectory('.triage/inputs', '.triage/inputs');
+          if (path.dirname(inputsRoot) !== triageRoot) {
+            fail('.triage/inputs must resolve directly inside the real .triage directory');
+          }
+
+          const evidenceFile = '.triage/inputs/evidence.json';
+          let evidenceStat;
+          let evidencePath;
+          try {
+            evidenceStat = fs.lstatSync(evidenceFile);
+            if (!evidenceStat.isFile() || evidenceStat.isSymbolicLink()) {
+              fail('collected evidence must be a regular non-symlink file');
+            }
+            // collect bounds the compact bundle to 60 KiB; leave ample room for
+            // its indented artifact representation while keeping reads bounded.
+            if (evidenceStat.size > 1024 * 1024) fail('collected evidence exceeds the size bound');
+            evidencePath = fs.realpathSync(evidenceFile);
+          } catch (error) {
+            fail(`cannot inspect collected evidence: ${error.message}`);
+          }
+          if (evidencePath !== path.join(inputsRoot, 'evidence.json')) {
+            fail('collected evidence must resolve inside the real .triage/inputs directory');
+          }
+
+          let evidence;
+          try {
+            evidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'));
+          } catch (error) {
+            fail(`cannot read collected evidence: ${error.message}`);
+          }
+          if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)
+              || evidence.mode !== mode) {
+            fail(`collected evidence is not a complete ${mode} bundle`);
+          }
+          if (evidence.truncated === true || evidence.limitExceeded === true) {
+            fail('refusing to materialize verdicts for truncated or partial evidence');
+          }
+
+          const expectedKind = mode === 'pr' ? 'pr' : (mode === 'ci' ? 'ci' : 'issue');
+          const expected = new Map();
+          const addExpected = (kind, identity, workflow = null) => {
+            const key = kind === 'ci' ? `ci:${identity}:${workflow}` : `${kind}:${identity}`;
+            if (expected.has(key)) fail(`collected evidence contains duplicate subject ${key}`);
+            expected.set(key, { kind, identity, workflow });
+          };
+
+          if (mode === 'sweep') {
+            if (!Array.isArray(evidence.items)) {
+              fail('sweep evidence has no items array');
+            }
+            for (const item of evidence.items) {
+              if (!item || !Number.isSafeInteger(item.number) || item.number <= 0) {
+                fail('sweep evidence contains an invalid subject number');
+              }
+              addExpected('issue', item.number);
+            }
+          } else if (mode === 'ci') {
+            const run = evidence.run;
+            if (!run || !Number.isSafeInteger(run.id) || run.id <= 0) {
+              fail('collected evidence has no workflow run to bind');
+            }
+            if (run.id !== runId) {
+              fail(`collected evidence is run ${run.id}, not the triggering run ${runId}`);
+            }
+            if (typeof run.path !== 'string' || run.path.trim() === '') {
+              fail('collected evidence has no run.path; cannot bind the workflow name');
+            }
+            const basename = run.path.split(/[\\/]/).pop();
+            if (!basename) fail('collected run.path has no basename; cannot bind the workflow name');
+            const workflow = basename.replace(/[^A-Za-z0-9._-]/g, '-');
+            addExpected('ci', run.id, workflow);
+          } else {
+            const subject = mode === 'issue' ? evidence.issue : evidence.pull;
+            if (!subject || !Number.isSafeInteger(subject.number) || subject.number <= 0) {
+              fail(`collected evidence has no ${mode} subject to bind`);
+            }
+            if (subject.number !== runId) {
+              fail(`collected evidence is #${subject.number}, not the triggering #${runId}`);
+            }
+            addExpected(expectedKind, subject.number);
           }
 
           const executionFile = process.env.EXECUTION_FILE || '';
@@ -600,6 +713,7 @@ jobs:
           }
 
           const files = [];
+          const fileNames = new Set();
           const seen = new Set();
           for (const input of output.verdicts) {
             const validation = validateVerdict(input);
@@ -608,41 +722,84 @@ jobs:
             }
             const verdict = validation.verdict;
             const subject = verdict.subject;
-            if ((subject.kind === 'ci' ? subject.runId : subject.number) !== null
-                && !Number.isSafeInteger(subject.kind === 'ci' ? subject.runId : subject.number)) {
-              fail('structured verdict subject identifier is not a safe integer');
+            if (subject.kind !== expectedKind) {
+              fail(`structured verdict subject.kind must be '${expectedKind}', got '${subject.kind}'`);
             }
-            const key = subject.kind === 'ci'
-              ? `ci:${subject.runId}:${subject.workflow}`
-              : `${subject.kind}:${subject.number}`;
+            // Each kind has exactly one identity namespace. validateVerdict has
+            // already rejected non-null irrelevant fields; keep the materializer's
+            // canonical check explicit at this trust boundary as well.
+            if (expectedKind === 'ci') {
+              if (subject.number !== null) fail('ci verdict subject.number must be null');
+            } else {
+              if (subject.runId !== null) fail(`${expectedKind} verdict subject.runId must be null`);
+              if (subject.workflow !== null) fail(`${expectedKind} verdict subject.workflow must be null`);
+            }
+            const identity = expectedKind === 'ci' ? subject.runId : subject.number;
+            if (!Number.isSafeInteger(identity) || identity <= 0) {
+              fail('structured verdict subject identifier must be a positive safe integer');
+            }
+            const key = expectedKind === 'ci'
+              ? `ci:${identity}:${subject.workflow}`
+              : `${expectedKind}:${identity}`;
+            if (!expected.has(key)) {
+              fail(`structured verdict target ${key} is outside the collected ${mode} subjects`);
+            }
             if (seen.has(key)) fail(`duplicate structured verdict for ${key}`);
             seen.add(key);
-            const identity = subject.kind === 'ci'
-              ? `${subject.runId}-${subject.workflow}`
-              : String(subject.number);
-            files.push({
-              name: `verdict-${subject.kind}-${identity}.json`,
-              verdict,
-            });
+
+            const filenameIdentity = expectedKind === 'ci'
+              ? `${identity}-${subject.workflow}`
+              : String(identity);
+            const name = `verdict-${expectedKind}-${filenameIdentity}.json`;
+            if (fileNames.has(name)) fail(`duplicate canonical output filename ${name}`);
+            fileNames.add(name);
+            files.push({ name, verdict });
+          }
+          if (seen.size !== expected.size) {
+            const missing = [...expected.keys()].filter((key) => !seen.has(key));
+            fail(`structured verdict coverage is incomplete; missing subjects: ${missing.join(', ')}`);
+          }
+          if (files.length !== expected.size) {
+            fail('structured verdict output contains extra subjects');
           }
 
-          const directory = '.triage/outputs';
+          const directory = path.join(triageRoot, 'outputs');
+          let outputExists = true;
           try {
-            const existing = fs.lstatSync(directory);
-            if (!existing.isDirectory() || existing.isSymbolicLink()) {
-              fail('verdict output path is not a real directory');
+            fs.lstatSync(directory);
+          } catch (error) {
+            if (error.code !== 'ENOENT') fail(`cannot inspect verdict output path: ${error.message}`);
+            outputExists = false;
+          }
+          if (outputExists) {
+            fail('verdict output path already exists; refusing to reuse or delete it');
+          }
+
+          // Separate write phase: every verdict is schema-valid, canonically
+          // namespaced, evidence-bound and exactly covers the collected subjects.
+          // A non-recursive 0700 mkdir and wx/0600 writes keep the artifact fresh
+          // and canonical. Any failure exits non-zero, so Upload verdicts cannot run.
+          try {
+            fs.mkdirSync(directory, { mode: 0o700 });
+            for (const file of files) {
+              fs.writeFileSync(path.join(directory, file.name), `${JSON.stringify(file.verdict, null, 2)}\n`, {
+                flag: 'wx',
+                mode: 0o600,
+              });
+            }
+            const entries = fs.readdirSync(directory, { withFileTypes: true });
+            if (entries.length !== files.length) {
+              fail('verdict output directory contains unexpected entries');
+            }
+            for (const entry of entries) {
+              if (!entry.isFile() || entry.isSymbolicLink() || !fileNames.has(entry.name)) {
+                fail(`verdict output directory contains a non-canonical entry: ${entry.name}`);
+              }
             }
           } catch (error) {
-            if (error.code !== 'ENOENT') fail(`cannot inspect verdict output directory: ${error.message}`);
+            fail(`cannot safely create verdict outputs: ${error.message}`);
           }
-          fs.mkdirSync(directory, { recursive: true });
-          for (const file of files) {
-            fs.writeFileSync(path.join(directory, file.name), `${JSON.stringify(file.verdict, null, 2)}\n`, {
-              flag: 'wx',
-              mode: 0o600,
-            });
-          }
-          console.log(`Materialized ${files.length} validated verdict(s) from structured output.`);
+          console.log(`Materialized ${files.length} validated verdict(s) exactly covering the collected subjects.`);
           NODE
 
       - name: Verify a verdict was produced
@@ -657,9 +814,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: triage-verdicts
-          path: .triage/outputs
+          path: .triage/outputs/verdict-*.json
           if-no-files-found: error
-          include-hidden-files: true
+          include-hidden-files: false
           retention-days: 3
 
   apply:
