@@ -630,29 +630,25 @@ sync_one_repo() {
           echo "$repo_name: refreshed .github/workflows/$caller_file from templates/workflows/$caller_file"
         else
           echo "$repo_name: kept .github/workflows/$caller_file (org-managed, no insecure trigger or inherited secrets)"
+          # Propagate the zizmor dangerous-triggers suppression to this
+          # org-managed ocr caller when it predates the template marker, so
+          # the log never claims an unchanged file while modifying it below.
+          # Only a bare `issue_comment:` line gains the comment; a caller
+          # with a custom comment is left exactly as kept above.
+          if [ "$caller_file" = "ocr.yml" ]; then
+            if grep -qE '^[[:space:]]*issue_comment:[[:space:]]*$' "$caller_path" &&
+              ! grep -q 'zizmor: ignore\[dangerous-triggers\]' "$caller_path"; then
+              # Single quotes intentional: the sed backreference and regex anchors must stay literal.
+              # shellcheck disable=SC2016
+              sed -i -E 's|^([[:space:]]*issue_comment:[[:space:]]*)$|\1 # zizmor: ignore[dangerous-triggers] manual opt-in trigger; execution gated on MEMBER/OWNER/COLLABORATOR association plus an explicit /open-code-review command prefix (job `if` below, re-checked in ocr-review.yml), least-privilege permissions, no PR-code execution.|' "$caller_path" || return 1
+              echo "$repo_name: added zizmor dangerous-triggers suppression to .github/workflows/ocr.yml"
+            fi
+          fi
         fi
       else
         echo "::notice::$full_repo has a custom .github/workflows/$caller_file that does not call $reusable_file; leaving it unchanged."
       fi
     done
-
-    # Propagate the zizmor dangerous-triggers suppression to org-managed ocr
-    # callers predating the template marker. The issue_comment trigger is
-    # gated six ways (member-only + command prefix + job `if` + reusable
-    # re-checks), so the finding is a documented false positive — but without
-    # the marker the fleet-wide audit job fails on otherwise-clean repos.
-    # Only bare `issue_comment:` lines gain the comment; custom comments and
-    # custom non-caller files are never touched.
-    _ocr_caller="$clone_dir/.github/workflows/ocr.yml"
-    if grep -qF "Heretek-AI/.github/.github/workflows/ocr-review.yml" "$_ocr_caller" 2>/dev/null &&
-      grep -qE '^[[:space:]]*issue_comment:[[:space:]]*$' "$_ocr_caller" &&
-      ! grep -q 'zizmor: ignore\[dangerous-triggers\]' "$_ocr_caller"; then
-      # Single quotes intentional: the sed backreference and regex anchors must stay literal.
-      # shellcheck disable=SC2016
-      sed -i -E 's|^([[:space:]]*issue_comment:[[:space:]]*)$|\1 # zizmor: ignore[dangerous-triggers] manual opt-in trigger; execution gated on MEMBER/OWNER/COLLABORATOR association plus an explicit /open-code-review command prefix (job `if` below, re-checked in ocr-review.yml), least-privilege permissions, no PR-code execution.|' "$_ocr_caller" || return 1
-      echo "$repo_name: added zizmor dangerous-triggers suppression to .github/workflows/ocr.yml"
-    fi
-    unset _ocr_caller
 
     # Rewrite Heretek-AI/.github/.github/workflows/<wf>.yml@<40-hex> to @$source_sha # main
     # and keep matching tooling_ref: <40-hex> in sync (triage caller pin).
