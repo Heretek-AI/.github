@@ -57,6 +57,9 @@ jobs:
         with:
           persist-credentials: false
 
+      # Pinned to trivy-action v0.36.0 by full commit SHA: no newer upstream
+      # release exists, so the pin stays. SHA-pinning (never a mutable tag)
+      # also mitigates the Mar 2026 tag-compromise class.
       - name: Run Trivy filesystem scan (SARIF)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -73,7 +76,7 @@ jobs:
       - name: Upload Trivy SARIF to GitHub Security
         if: always() && inputs.upload_sarif && hashFiles('trivy-results.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
+        uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-action v4.39.5 / codeql-bundle-v2.27.6
         with:
           sarif_file: trivy-results.sarif
           category: trivy-fs

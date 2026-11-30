@@ -1,0 +1,26 @@
+name: Scorecard
+
+concurrency:
+  group: scorecard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 7 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  id-token: write
+  actions: read
+
+jobs:
+  scorecard:
+    uses: Heretek-AI/.github/.github/workflows/scorecard.yml@0000000000000000000000000000000000000000 # main
+    with:
+      publish_results: true
+      upload_sarif: true

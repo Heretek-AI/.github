@@ -1,0 +1,102 @@
+name: Docs Lint
+
+# Reusable advisory docs linter: lychee (broken links), markdownlint-cli2
+# (Markdown style), and vale (prose). None of the three tools emits SARIF in
+# the pinned versions, so findings surface as annotations and job summaries;
+# every step is advisory (non-blocking) by default — flip `blocking` to true
+# to enforce.
+#
+# Call it from a repository:
+#
+#   jobs:
+#     docs-lint:
+#       uses: Heretek-AI/.github/.github/workflows/docs-lint.yml@<commit sha> # main
+#       with:
+#         blocking: false
+
+on:
+  workflow_call:
+    inputs:
+      blocking:
+        description: Fail the job when any linter reports findings (false = advisory warning only).
+        type: boolean
+        default: false
+      lychee_args:
+        description: Arguments passed to lychee (see https://github.com/lycheeverse/lychee#commandline-parameters).
+        type: string
+        default: "--verbose --no-progress './**/*.md' './**/*.html'"
+      markdownlint_globs:
+        description: Newline-delimited glob expression(s) of files for markdownlint-cli2 to lint.
+        type: string
+        default: "**/*.md"
+      vale_files:
+        description: Files for vale to lint ("all" or a folder path).
+        type: string
+        default: all
+      vale_config:
+        description: Path to a .vale.ini file (empty uses vale defaults).
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  docs-lint:
+    name: Docs lint (links, style, prose)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # vale posts findings via reviewdog annotations, which need the checks API.
+      checks: write
+    steps:
+      # GitHub-hosted runners only: remove or gate this step when running on
+      # self-hosted runners (see resolve-runner.yml), where the agent cannot
+      # install.
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check links with lychee
+        id: lychee
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: ${{ inputs.lychee_args }}
+          failIfEmpty: false
+
+      - name: Emit advisory warning on lychee findings
+        if: steps.lychee.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::lychee reported broken links (advisory mode; review job summary for details)."
+
+      - name: Lint Markdown style
+        id: markdownlint
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
+        with:
+          globs: ${{ inputs.markdownlint_globs }}
+
+      - name: Emit advisory warning on markdownlint findings
+        if: steps.markdownlint.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::markdownlint-cli2 reported style findings (advisory mode; review job logs for details)."
+
+      - name: Lint prose with vale
+        id: vale
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: vale-cli/vale-action@518a9136acc6e6668ce7c00d367051e0941e87ff # v3
+        with:
+          files: ${{ inputs.vale_files }}
+          config: ${{ inputs.vale_config }}
+          fail_on_error: ${{ inputs.blocking }}
+
+      - name: Emit advisory warning on vale findings
+        if: steps.vale.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::vale reported prose findings (advisory mode; review annotations for details)."
