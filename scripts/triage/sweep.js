@@ -13,12 +13,18 @@ const { clampMaxItems, MAX_SWEEP_ITEMS } = require('./collect');
 const DEMOTE_AFTER_DAYS = 14;
 // The timeline endpoint is ascending and has no reverse order. A single 100
 // event page is not the event log: a needs-repro label applied after 100 prior
-// events would be invisible. Page through a bounded prefix instead, and treat
-// "budget exhausted before the label event" as unknown rather than falling back
-// to updated_at as if it were the label age.
+// events would be invisible. Page through a bounded prefix, then probe one page
+// past the cap when all ten pages are full. That distinguishes an exactly-full
+// final page from a truncated timeline. If the terminal probe cannot establish
+// completeness, treat the label age as unknown rather than falling back to
+// updated_at as if it were the label age.
 const TIMELINE_PAGE_SIZE = 100;
 const TIMELINE_MAX_PAGES = 10;
 const TIMELINE_MAX = TIMELINE_PAGE_SIZE * TIMELINE_MAX_PAGES;
+const TIMELINE_PROBE_PAGE_SIZE = 100;
+const TIMELINE_PROBE_MAX = 100;
+const TIMELINE_PROBE_MAX_PAGES = 1;
+const TIMELINE_MAX_REQUESTS = TIMELINE_MAX_PAGES + TIMELINE_PROBE_MAX_PAGES;
 const ISSUE_LIST_FACTOR = 3;
 const ISSUE_LIST_MAX = 100;
 const REPRO_LABEL = 'needs repro';
@@ -152,24 +158,42 @@ function resolveReproAnchor(events, issue, timeline) {
   return null;
 }
 
-// Fetch the ascending timeline in bounded pages. `capped` means we stopped at
-// the budget (TIMELINE_MAX_PAGES full pages) rather than at the end of the
-// timeline, so a missing label event in the prefix is not evidence of absence.
+// Fetch the ascending timeline in at most eleven bounded requests: ten prefix
+// pages, followed by a single terminal probe only when the prefix fills the
+// cap. A full prefix alone does not prove truncation; exactly 1,000 events is
+// complete when page 11 is empty. A failed or malformed probe leaves that fact
+// unknown, which must suppress both prefix anchors and the updated_at fallback.
 async function fetchTimeline(client, number) {
   if (typeof client.getIssueTimeline !== 'function') {
     return { events: [], capped: false, available: false };
   }
+
+  let events;
   try {
-    const events = await client.getIssueTimeline(number, {
+    events = await client.getIssueTimeline(number, {
       max: TIMELINE_MAX,
       perPage: TIMELINE_PAGE_SIZE,
       maxPages: TIMELINE_MAX_PAGES,
     });
-    if (!Array.isArray(events)) return { events: [], capped: false, available: false };
-    return { events, capped: events.length >= TIMELINE_MAX, available: true };
   } catch (error) {
-    // Timeline is optional evidence; only updated_at is a permitted fallback.
+    // The initial timeline is optional evidence; only updated_at is permitted.
     return { events: [], capped: false, available: false };
+  }
+  if (!Array.isArray(events)) return { events: [], capped: false, available: false };
+  if (events.length < TIMELINE_MAX) return { events, capped: false, available: true };
+
+  try {
+    const terminal = await client.getIssueTimeline(number, {
+      page: TIMELINE_MAX_PAGES + 1,
+      perPage: TIMELINE_PROBE_PAGE_SIZE,
+      max: TIMELINE_PROBE_MAX,
+      maxPages: TIMELINE_PROBE_MAX_PAGES,
+    });
+    if (!Array.isArray(terminal)) return { events, capped: true, available: true };
+    if (terminal.length === 0) return { events, capped: false, available: true };
+    return { events, capped: true, available: true };
+  } catch (error) {
+    return { events, capped: true, available: true };
   }
 }
 
@@ -296,6 +320,10 @@ module.exports = {
   TIMELINE_PAGE_SIZE,
   TIMELINE_MAX_PAGES,
   TIMELINE_MAX,
+  TIMELINE_PROBE_PAGE_SIZE,
+  TIMELINE_PROBE_MAX,
+  TIMELINE_PROBE_MAX_PAGES,
+  TIMELINE_MAX_REQUESTS,
   REPRO_LABEL,
   TRIAGE_LABEL,
   listBound,
