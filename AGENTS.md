@@ -10,8 +10,8 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 | Organization labels | `labels.json` | `bash scripts/sync-labels.sh --update <owner/repo>` |
 | Org Actions allowlist | `org-actions-allowlist.json` (`schema_version: 1`) | `bash scripts/harden-org.sh [--dry-run]` (validated by `ci.yml` and `lefthook.yml`) |
 | Unified LLM provider profiles | `llm-profiles.json` | `bash scripts/set-llm-profile.sh <profile>` |
-| Reusable workflows | `.github/workflows/{hygiene,ocr-review,triage,resolve-runner,security-scan,sast-semgrep,code-quality,secfoo-audit}.yml` | `uvx "zizmor@1.30.1" --format=plain .` |
-| Agent-assisted triage (workflow, scripts, label vocabulary) | `.github/workflows/triage.yml`, `templates/workflows/triage.yml`, `scripts/triage/`, `docs/triage.md`, `labels.json` (triage labels) | `jq empty labels.json && node --test "scripts/triage/test/*.test.js" && uvx "zizmor@1.30.1" --format=plain .` (manual caller install; not seeded by `scripts/sync-fleet.sh`) |
+| Reusable workflows | `.github/workflows/{hygiene,ocr-review,triage,resolve-runner,security-scan,sast-semgrep,code-quality,secfoo-audit}.yml` | `uvx "zizmor@1.33.1" --format=plain .` |
+| Agent-assisted triage (workflow, scripts, label vocabulary) | `.github/workflows/triage.yml`, `templates/workflows/triage.yml`, `scripts/triage/`, `docs/triage.md`, `labels.json` (triage labels) | `jq empty labels.json && node --test "scripts/triage/test/*.test.js" && uvx "zizmor@1.33.1" --format=plain .` (manual caller install; not seeded by `scripts/sync-fleet.sh`) |
 | Shared Agent Skills | `skills/*/SKILL.md` | `bash scripts/validate-skills.sh` |
 | Lefthook v2 stack profiles | `templates/lefthook/*.yml` | Synced to fleet via `scripts/sync-fleet.sh` |
 | CodeRabbit review config | `templates/configs/coderabbit.yaml` (`.coderabbit.yaml` at root) | Synced to fleet via `scripts/sync-fleet.sh` |
@@ -23,7 +23,7 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 
 ## Commands & Gotchas
 
-- **Self-repository workflow calls:** Use GitHub's `$/...` syntax (`uses: $/.github/workflows/hygiene.yml`), NOT `./...` — `zizmor@1.30.1` enforces `$/...` in CI.
+- **Self-repository workflow calls:** Use GitHub's `$/...` syntax (`uses: $/.github/workflows/hygiene.yml`), NOT `./...` — `zizmor@1.33.1` enforces `$/...` in CI.
 - **Action SHA pinning:** `sha_pinning_required: true` is enforced at the org level. Always pin third-party actions to full 40-char commit SHAs (Dependabot bumps them weekly with a 7-day cooldown).
 - **Fleet action pinning:** `scripts/sync-fleet.sh` resolves third-party action tags to full 40-char commit SHAs and rewrites them; never hand-pin only some repositories.
 - **CodeRabbit review scope:** `scripts/sync-fleet.sh` seeds `.coderabbit.yaml` (`inheritance: true` plus the `chore(org-sync)` `ignore_title_keywords` entry) into every repository, so automated `chore(org-sync): ...` PRs are skipped by CodeRabbit auto-review while human PRs are still reviewed. The keyword is the automation convention (the sync title's `chore(org-sync):` prefix), so a human title that merely mentions `org-sync` — for example `fix: prevent org-sync failures` — is still reviewed. Repo-local configs inherit organization defaults, and a custom `.coderabbit.yaml` without the `Managed by Heretek-AI/.github fleet-sync` marker is never overwritten.
@@ -55,5 +55,5 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 
 - Always work on a topic branch and open a pull request — `main` enforces zero-bypass required checks (`hygiene / No machine-local paths` and `Labels and scripts`).
 - Commit with DCO sign-off (`git commit --signoff`).
-- Run `uvx "zizmor@1.30.1" --format=plain .`, `shellcheck scripts/*.sh`, `python3 -m py_compile scripts/*.py`, `bash scripts/validate-skills.sh`, and `python3 scripts/audit_org.py --format markdown --strict` before pushing.
+- Run `uvx "zizmor@1.33.1" --format=plain .`, `shellcheck scripts/*.sh`, `python3 -m py_compile scripts/*.py`, `bash scripts/validate-skills.sh`, and `python3 scripts/audit_org.py --format markdown --strict` before pushing.
 - Include verbatim command evidence in every PR description and watch checks (`gh pr checks --watch`) before merging.
