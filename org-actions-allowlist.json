@@ -2,6 +2,7 @@
   "schema_version": 1,
   "github_owned_allowed": true,
   "verified_allowed": true,
+  "_note": "vale-cli/vale-action (official Vale action) replaces errata-ai/vale-action; advisory scanners below are SARIF-only and non-blocking (R2/R5).",
   "patterns_allowed": [
     "Homebrew/actions/*",
     "SonarSource/sonarqube-scan-action@*",
@@ -13,16 +14,18 @@
     "aquasecurity/trivy-action@*",
     "astral-sh/setup-uv@*",
     "codecov/codecov-action@*",
+    "DavidAnson/markdownlint-cli2-action@*",
     "docker/build-push-action@*",
     "docker/login-action@*",
     "docker/metadata-action@*",
     "docker/setup-buildx-action@*",
     "docker/setup-qemu-action@*",
-    "errata-ai/vale-action@*",
+    "google/osv-scanner-action@*",
     "grafana/setup-k6-action@*",
     "ilammy/msvc-dev-cmd@*",
     "jakoch/install-vulkan-sdk-action@*",
     "leanprover/lean-action@*",
+    "lycheeverse/lychee-action@*",
     "mozilla-actions/sccache-action@*",
     "ossf/scorecard-action@*",
     "oven-sh/setup-bun@*",
@@ -30,6 +33,8 @@
     "peter-evans/repository-dispatch@*",
     "reactivecircus/android-emulator-runner@*",
     "softprops/action-gh-release@*",
-    "trunk-io/analytics-uploader@*"
+    "step-security/harden-runner@*",
+    "trunk-io/analytics-uploader@*",
+    "vale-cli/vale-action@*"
   ]
 }
