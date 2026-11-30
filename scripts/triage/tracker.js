@@ -19,17 +19,37 @@ function issueBody(issue) {
   return issue && typeof issue.body === 'string' ? issue.body : '';
 }
 
-function belongsToRepository(issue, repository) {
+function belongsToRepository(issue, repository, apiBase) {
   if (!issue || typeof issue !== 'object') return false;
   if (issue.pull_request) return false;
   // Search results always carry repository_url; a candidate without one cannot
   // be proven to belong to this repository, so it must not be adopted (a
-  // tracker-shaped issue from another repository must never be updated).
+  // tracker-shaped issue from another repository must never be updated). A
+  // suffix match alone is not enough: parse the URL, require https, require
+  // the same origin as the client's API base (so a same-path URL on another
+  // host is rejected), and require the path to name exactly this repository
+  // as its final `repos/<owner>/<name>` segments (prefix-tolerant for GHE
+  // `/api/v3` paths).
   if (typeof issue.repository_url !== 'string') return false;
-  if (!issue.repository_url.endsWith(`/repos/${repository}`)) {
+  let url;
+  try {
+    url = new URL(issue.repository_url);
+  } catch (error) {
     return false;
   }
-  return true;
+  if (url.protocol !== 'https:') return false;
+  const base = typeof apiBase === 'string' && apiBase !== '' ? apiBase : 'https://api.github.com';
+  let baseUrl;
+  try {
+    baseUrl = new URL(base);
+  } catch (error) {
+    return false;
+  }
+  if (url.origin !== baseUrl.origin) return false;
+  const segments = url.pathname.split('/').filter((segment) => segment !== '');
+  if (segments.length < 3) return false;
+  if (segments[segments.length - 3] !== 'repos') return false;
+  return `${segments[segments.length - 2]}/${segments[segments.length - 1]}` === repository;
 }
 
 async function findTrackerIssue(input) {
@@ -38,7 +58,7 @@ async function findTrackerIssue(input) {
   const botLogin = input.botLogin;
   const marker = trackerMarker(workflow);
 
-  const matches = (issue) => belongsToRepository(issue, client.repository)
+  const matches = (issue) => belongsToRepository(issue, client.repository, client.apiBase)
     && isBotAuthor(issue.user, botLogin)
     && issueBody(issue).includes(marker);
 

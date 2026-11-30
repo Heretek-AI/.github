@@ -48,6 +48,20 @@ test('a tracker-shaped result without repository_url is never adopted', async ()
   assert.equal(found, null, 'ownership cannot be proven without repository_url');
 });
 
+test('a tracker-shaped result on another host is never adopted', async () => {
+  const client = createFakeClient({
+    searchResults: [{
+      number: 9,
+      title: 'CI tracker: ci.yml',
+      body: `${MARKER}\nold body`,
+      repository_url: 'https://evil.example.com/repos/own/repo',
+    }],
+  });
+
+  const found = await findTrackerIssue({ client, workflow: 'ci.yml' });
+  assert.equal(found, null, 'a same-path URL on another host must not prove ownership');
+});
+
 test('an existing tracker is updated in place, never duplicated', async () => {
   const client = createFakeClient({
     issues: [{

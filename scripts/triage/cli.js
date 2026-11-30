@@ -309,7 +309,10 @@ async function commandCollect(flags, io) {
   // symlinked final component or a parent swapped after containment validation
   // cannot redirect the collect output outside the intended base directory.
   await writeJsonFile(evidenceFile, bundle);
-  const bytes = Buffer.byteLength(JSON.stringify(bundle), 'utf8');
+  // Report the actual file size, not a re-serialization: writeJsonFile emits
+  // pretty-printed JSON plus a trailing newline, and any duplicated format
+  // logic here would drift from what was really written.
+  const bytes = (await fs.stat(evidenceFile)).size;
   printJson(io, { ok: true, mode, out: evidenceFile, bytes, truncated: bundle.truncated === true });
   return 0;
 }

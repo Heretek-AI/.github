@@ -85,11 +85,19 @@ function createFakeClient(options) {
   // Comment IDs must be globally unique: per-issue `index + 1` defaults create
   // duplicate IDs across issues, so findComment can return the wrong issue's
   // comment. Derive defaults from one monotonic counter seeded past every
-  // explicitly seeded ID.
+  // explicitly seeded ID, and reject duplicate explicit IDs so fixture
+  // mistakes surface instead of silently aliasing two comments.
+  const seenCommentIds = new Set();
   let nextCommentId = 0;
   for (const list of Object.values(opts.comments || {})) {
     for (const comment of list) {
-      if (Number.isInteger(comment.id) && comment.id > nextCommentId) nextCommentId = comment.id;
+      if (Number.isInteger(comment.id)) {
+        if (seenCommentIds.has(comment.id)) {
+          throw new TypeError(`duplicate fixture comment id ${comment.id}`);
+        }
+        seenCommentIds.add(comment.id);
+        if (comment.id > nextCommentId) nextCommentId = comment.id;
+      }
     }
   }
   if (nextCommentId < 9000) nextCommentId = 9000;
@@ -99,6 +107,8 @@ function createFakeClient(options) {
       if (!Number.isInteger(id)) {
         nextCommentId += 1;
         id = nextCommentId;
+      } else {
+        seenCommentIds.add(id);
       }
       return {
         id,
@@ -181,6 +191,7 @@ function createFakeClient(options) {
 
   const client = {
     repository,
+    apiBase: opts.apiBase || 'https://api.github.com',
     calls,
     issues,
     async getIssue(number) {
@@ -266,7 +277,9 @@ function createFakeClient(options) {
       // array) whose names must all be present.
       const wanted = normalizeLabelFilter(options.labels);
       const list = [...issues.values()]
-        .filter((issue) => !effectiveState || issue.state === effectiveState)
+        // `state: 'all'` is a valid REST filter matching every state; only
+        // other explicit states filter exactly.
+        .filter((issue) => effectiveState === 'all' || !effectiveState || issue.state === effectiveState)
         .filter((issue) => wanted === null || wanted.every((name) => issue.labels.some((label) => label.name === name)))
         .map(cloneIssue);
       const sortKey = options.sort === 'updated' ? 'updated_at' : 'created_at';
@@ -303,12 +316,12 @@ function createFakeClient(options) {
     async searchIssues(query, searchOptions) {
       record('searchIssues', [query, searchOptions]);
       const results = searchList(query, searchOptions).map((issue) => cloneIssue(normalizeIssue(issue)));
-      // Honour the caller's result budget like the real client: `max`
-      // (default) caps total rows and `perPage` caps the single fetched page.
+      // Mirror the real client exactly: one request, then `slice(0, max)` with
+      // a default max of 50. `max` may exceed `perPage` because the cap applies
+      // to the fixture payload, not the request page.
       const opts = searchOptions || {};
-      const perPage = Number.isInteger(opts.perPage) && opts.perPage > 0 ? Math.min(opts.perPage, 100) : 50;
-      const max = Number.isInteger(opts.max) && opts.max > 0 ? opts.max : perPage;
-      return results.slice(0, Math.min(max, perPage));
+      const max = Number.isInteger(opts.max) && opts.max > 0 ? opts.max : 50;
+      return results.slice(0, max);
     },
     async getWorkflowRun(runId) {
       record('getWorkflowRun', [runId]);
