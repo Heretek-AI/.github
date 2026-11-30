@@ -58,7 +58,12 @@ print(len(desc))')"
   desc_len="$(printf '%s' "$parse_out" | tail -n 1)"
 
   # 3. Validate name matches directory and spec regex ^[a-z0-9]+(-[a-z0-9]+)*$ (1-64 chars)
-  if [ -z "$name_val" ]; then
+  # A multi-line name must fail here, not line-by-line: grep(1) matches any
+  # line, so 'valid-name\nGARBAGE' would otherwise pass the regex below.
+  if [[ "$name_val" == *$'\n'* ]]; then
+    echo "::error file=$skill_md::Invalid skill name (must be a single line)"
+    status=1
+  elif [ -z "$name_val" ]; then
     echo "::error file=$skill_md::Missing required 'name' field in frontmatter"
     status=1
   elif [ "$name_val" != "$dir_name" ]; then

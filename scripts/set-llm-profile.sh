@@ -214,6 +214,7 @@ set_org_var "OCR_LLM_USE_ANTHROPIC" "$use_anthropic"
 set_org_var "OPENCODE_MODEL" "$opencode_model"
 
 if [ "$set_key_stdin" = true ]; then
+	api_key=""
 	IFS= read -r api_key || true
 	if [ -z "$api_key" ]; then
 		echo "ERROR: Empty API key read from stdin." >&2
