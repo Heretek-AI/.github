@@ -2,7 +2,7 @@
   "schema_version": 2,
   "organization": "Heretek-AI",
   "sync_branch": "chore/sync-org-standards",
-  "_exception_design": "ProxmoxVE sets sync_workflows:false (upstream-tracking fork with an `Upstream files untouched` guard). scripts/sync-fleet.sh therefore skips BOTH reusable-workflow sync and third-party action pinning for it — never force workflow sync there. Labels, Lefthook, .editorconfig, .coderabbit.yaml, Agent Skills, and .gitignore still sync. Upstream workflow findings on ProxmoxVE (e.g. pull_request_target, App-token permissions) are accepted upstream risk, not org drift.",
+  "_exception_design": "ProxmoxVE sets sync_workflows:false (detached upstream-tracking mirror with daily merge from community-scripts/ProxmoxVE, still guarded by `Upstream files untouched`). scripts/sync-fleet.sh therefore skips BOTH reusable-workflow sync and third-party action pinning for it — never force workflow sync there. Labels, Lefthook, .editorconfig, .coderabbit.yaml, Agent Skills, and .gitignore still sync. Upstream workflow findings on ProxmoxVE (e.g. pull_request_target, App-token permissions) are accepted upstream risk, not org drift.",
   "profiles": {
     "bun-biome": {
       "description": "Bun workspaces/projects with Biome v2.5 and TypeScript",

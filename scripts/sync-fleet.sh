@@ -736,16 +736,16 @@ sync_one_repo() {
       echo "$repo_name: pinned $pinned_count action ref(s)"
     fi
   elif [ "$actions_enabled" = "true" ]; then
-    # EXCEPTION DESIGN — sync_workflows: false (currently ProxmoxVE, an
-    # upstream-tracking fork). Workflow sync AND third-party action pinning
+    # EXCEPTION DESIGN — sync_workflows: false (currently ProxmoxVE, a
+    # detached upstream-tracking mirror). Workflow sync AND third-party action pinning
     # are both skipped here so inherited upstream workflow files stay
-    # pristine per the fork's `Upstream files untouched` guard; never force
+    # pristine per the mirror's `Upstream files untouched` guard; never force
     # workflow sync onto such repositories. Labels, Lefthook, .editorconfig,
     # .coderabbit.yaml, and Agent Skills/.gitignore still sync above.
     # Upstream workflow findings on these repos (e.g. pull_request_target,
     # App-token permissions) are accepted upstream risk, not org drift —
     # see fleet-manifest.json `_exception_design` and AGENTS.md.
-    echo "::notice::$full_repo sets sync_workflows=false (upstream-tracking fork); skipping workflow sync and pinning."
+    echo "::notice::$full_repo sets sync_workflows=false (detached upstream-tracking mirror); skipping workflow sync and pinning."
   fi
 
   # 7. Check if anything changed
