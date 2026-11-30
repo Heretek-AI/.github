@@ -34,10 +34,11 @@ for skill_md in "$skills_dir"/*/SKILL.md; do
   fi
 
   frontmatter="$(awk 'NR==1 && $0=="---" {in_fm=1; next} in_fm && $0=="---" {exit} in_fm {print}' "$skill_md")"
-  # Single PyYAML parse per skill: mapping-guarded, reports name + raw
-  # description length (no print-repr round-trip). Fails with an actionable
+  # Single PyYAML parse per skill: mapping-guarded, emits one JSON object
+  # so embedded newlines in values cannot shift fields around (a line-based
+  # protocol lets a crafted name forge desc_len). Fails with an actionable
   # message (not a traceback) when PyYAML is not installed.
-  parse_out="$(printf '%s' "$frontmatter" | python3 -c 'import sys
+  parse_out="$(printf '%s' "$frontmatter" | python3 -c 'import sys, json
 try:
     import yaml
 except ImportError:
@@ -52,10 +53,9 @@ if not isinstance(name, str):
     name = ""
 if not isinstance(desc, str):
     desc = ""
-print(name)
-print(len(desc))')"
-  name_val="$(printf '%s' "$parse_out" | sed '$d')"
-  desc_len="$(printf '%s' "$parse_out" | tail -n 1)"
+print(json.dumps({"name": name, "desc_len": len(desc)}))')"
+  name_val="$(printf '%s' "$parse_out" | jq -r '.name')"
+  desc_len="$(printf '%s' "$parse_out" | jq -r '.desc_len')"
 
   # 3. Validate name matches directory and spec regex ^[a-z0-9]+(-[a-z0-9]+)*$ (1-64 chars)
   # A multi-line name must fail here, not line-by-line: grep(1) matches any
