@@ -374,7 +374,7 @@ sync_one_repo() {
 
   sync_ruff_config="$(jq -r --arg p "$profile" '.profiles[$p].sync_ruff_config // false' "$manifest")" || return 1
   if [ "$sync_ruff_config" = "true" ] && [ ! -f "$clone_dir/ruff.toml" ] && [ ! -f "$clone_dir/.ruff.toml" ] &&
-    ! grep -qF "[tool.ruff]" "$clone_dir/pyproject.toml" 2>/dev/null; then
+    ! grep -qE '\[tool\.ruff(\.|])' "$clone_dir/pyproject.toml" 2>/dev/null; then
     cp "$root/templates/configs/ruff.toml" "$clone_dir/ruff.toml" || return 1
     echo "$repo_name: seeded ruff.toml from templates/configs/ruff.toml"
   fi
@@ -479,8 +479,10 @@ sync_one_repo() {
     # enforces sha_pinning_required: true; tag refs fail workflow startup).
     if ! pinned_count="$(pin_workflow_actions "$clone_dir")"; then
       echo "::error::$full_repo has unpinned action refs; restoring workflow files and proceeding with safe files only." >&2
-      git -C "$clone_dir" checkout -- .github/workflows .github/actionlint.yaml 2>/dev/null || true
-      git -C "$clone_dir" clean -f -q -- .github/workflows .github/actionlint.yaml 2>/dev/null || true
+      git -C "$clone_dir" checkout -- .github/workflows 2>/dev/null || true
+      git -C "$clone_dir" checkout -- .github/actionlint.yaml 2>/dev/null || true
+      git -C "$clone_dir" clean -f -q -- .github/workflows 2>/dev/null || true
+      git -C "$clone_dir" clean -f -q -- .github/actionlint.yaml 2>/dev/null || true
       pinned_count=0
       pin_note="- Action pinning FAILED (unpinned refs remain): workflow files are untouched in this PR; only safe files (Lefthook, skills, dotfiles) sync."
     fi
