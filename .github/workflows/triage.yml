@@ -110,6 +110,10 @@ jobs:
       # legitimately collect nothing (see the review job's `if:`), so review and
       # apply need to distinguish "nothing to review" from "the agent failed".
       item_count: ${{ steps.count.outputs.item_count }}
+      # Observational only: the sweep's bounded raw-issue scan reached its page
+      # cap. This is not truncated/limitExceeded evidence and does not gate review
+      # or apply, including deterministic demotion for an empty capped scan.
+      scan_capped: ${{ steps.count.outputs.scan_capped || 'false' }}
       # issue_comment has no top-level pull_request object. The guard step asks
       # the API for the PR head ref and publishes this only after that lookup
       # succeeds; downstream jobs fail closed unless it is explicitly false.
@@ -305,17 +309,22 @@ jobs:
           if (evidence.mode !== mode) {
             fail(`collected evidence is for mode '${evidence.mode}', not '${mode}'`);
           }
+          if (evidence.scanCapped !== undefined && typeof evidence.scanCapped !== 'boolean') {
+            fail('collected evidence scanCapped must be a boolean when present');
+          }
           if (evidence.truncated === true || evidence.limitExceeded === true) {
             fail('collected evidence is truncated or exceeded the bundle limit; refusing partial evidence');
           }
           // Issue, PR and CI bundles each name exactly one subject. A sweep
           // must carry its complete items array; only a genuine empty array is
-          // the no-review case.
+          // the no-review case. scanCapped only reports the bounded raw-row scan;
+          // it is not truncation and does not change that graph behavior.
+          let count;
           if (mode === 'sweep') {
             if (!Array.isArray(evidence.items)) {
               fail('sweep evidence has no items array');
             }
-            process.stdout.write(String(evidence.items.length));
+            count = String(evidence.items.length);
           } else {
             if (evidence.items !== undefined) {
               fail('single-subject evidence must not carry an items array');
@@ -325,8 +334,11 @@ jobs:
             if (!subject || typeof subject !== 'object' || Array.isArray(subject)) {
               fail(`collected ${mode} evidence has no subject`);
             }
-            process.stdout.write('1');
+            count = '1';
           }
+          const scanCapped = mode === 'sweep' && evidence.scanCapped === true;
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `scan_capped=${scanCapped}\n`);
+          process.stdout.write(count);
           NODE
           )"
           case "$count" in
@@ -488,7 +500,7 @@ jobs:
             --allowedTools "Read(./.triage/inputs/evidence.json)"
             --disallowedTools "Bash,WebFetch,WebSearch,Agent,Task,Write,Edit,MultiEdit,NotebookEdit,mcp__*"
             --settings '{"permissions":{"deny":["Read(//proc/**)","Read(./.git/**)","Read(./_actions/**)","Read(./.teamwork/**)"],"blockReadsOutsideWorkingDirectories":true},"enableAllProjectMcpServers":false,"hooks":{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.triage/read-guard.cjs\""}]}]}}'
-            --json-schema '{"type":"object","properties":{"verdicts":{"type":"array","minItems":1,"maxItems":25,"items":{"$ref":"#/$defs/verdict"}}},"required":["verdicts"],"additionalProperties":false,"$defs":{"verdict":{"type":"object","properties":{"schemaVersion":{"const":1},"subject":{"type":"object","properties":{"kind":{"type":"string","enum":["issue","pr","ci"]},"number":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}]},"runId":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}]},"workflow":{"anyOf":[{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$"},{"type":"null"}]}},"required":["kind","number","runId","workflow"],"additionalProperties":false},"classification":{"type":"string","enum":["bug","task","epic","security","dependencies","upstream","cross-repo","unknown"]},"priority":{"type":"string","enum":["p0","p1","p2","p3"]},"areas":{"type":"array","uniqueItems":true,"items":{"type":"string","enum":["area/ci","area/docs","area/deps","area/frontend","area/backend","area/test","area/build"]}},"state":{"type":"string","enum":["needs triage","needs repro"]},"summary":{"type":"string","minLength":1,"maxLength":800},"reasons":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":500}},"confidence":{"type":"number","minimum":0,"maximum":1},"suspectedInjection":{"type":"boolean"}},"required":["schemaVersion","subject","classification","priority","areas","state","summary","reasons","confidence","suspectedInjection"],"additionalProperties":false}}}'
+            --json-schema '{"type":"object","properties":{"verdicts":{"type":"array","minItems":1,"maxItems":25,"items":{"$ref":"#/$defs/verdict"}}},"required":["verdicts"],"additionalProperties":false,"$defs":{"verdict":{"type":"object","properties":{"schemaVersion":{"const":1},"subject":{"type":"object","properties":{"kind":{"type":"string","enum":["issue","pr","ci"]},"number":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}]},"runId":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}]},"workflow":{"anyOf":[{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$"},{"type":"null"}]}},"required":["kind","number","runId","workflow"],"additionalProperties":false},"classification":{"type":"string","enum":["bug","task","epic","security","dependencies","upstream","cross-repo","unknown"]},"priority":{"anyOf":[{"type":"string","enum":["p0","p1","p2","p3"]},{"type":"null"}]},"areas":{"type":"array","uniqueItems":true,"items":{"type":"string","enum":["area/ci","area/docs","area/deps","area/frontend","area/backend","area/test","area/build"]}},"state":{"anyOf":[{"type":"string","enum":["needs triage","needs repro"]},{"type":"null"}]},"summary":{"type":"string","minLength":1,"maxLength":800},"reasons":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":500}},"confidence":{"type":"number","minimum":0,"maximum":1},"suspectedInjection":{"type":"boolean"}},"required":["schemaVersion","subject","classification","priority","areas","state","summary","reasons","confidence","suspectedInjection"],"additionalProperties":false}}}'
           prompt: |
             You are the triage reviewer for this repository. Read only
             .triage/inputs/evidence.json and return structured output. Do not
@@ -520,10 +532,10 @@ jobs:
               },
               "classification": "bug" | "task" | "epic" | "security" |
                 "dependencies" | "upstream" | "cross-repo" | "unknown",
-              "priority": "p0" | "p1" | "p2" | "p3",
+              "priority": <p0|p1|p2|p3|null>,
               "areas": [subset of "area/ci", "area/docs", "area/deps",
                 "area/frontend", "area/backend", "area/test", "area/build"],
-              "state": "needs triage" | "needs repro",
+              "state": <needs triage|needs repro|null>,
               "summary": "at most 800 characters, no HTML comment markers",
               "reasons": ["at most 500 characters each"],
               "confidence": <number from 0 to 1>,
