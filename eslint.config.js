@@ -4,8 +4,8 @@
 //
 // Equivalent of `globals: { node: true }` without the `globals` npm package:
 // Node runtime globals are inlined below so this repo keeps zero dependencies.
-// Test files are ignored (node:test suites account for the bulk of the
-// no-undef noise under flat config without an extra env package).
+// Test files use explicit `node:` requires (no ambient test globals), so the
+// same config covers them.
 
 const NODE_GLOBALS = {
   __dirname: 'readonly',
@@ -41,14 +41,16 @@ const NODE_GLOBALS = {
 
 module.exports = [
   {
-    ignores: ['scripts/triage/test/**'],
-  },
-  {
     files: ['scripts/triage/**/*.js'],
     languageOptions: {
       ecmaVersion: 2023,
       sourceType: 'commonjs',
       globals: NODE_GLOBALS,
+    },
+    rules: {
+      'no-undef': 'error',
+      'no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+      'no-unreachable': 'error',
     },
   },
 ];

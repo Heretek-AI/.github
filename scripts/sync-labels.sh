@@ -17,8 +17,7 @@ if [ "$#" -eq 0 ]; then
 fi
 
 for repo in "$@"; do
-  existing="$(gh label list --repo "$repo" --limit 500 --json name --jq '.[].name' 2>/dev/null || true)"
-  if ! gh label list --repo "$repo" --limit 1 --json name >/dev/null 2>&1; then
+  if ! existing="$(gh label list --repo "$repo" --limit 500 --json name --jq '.[].name' 2>/dev/null)"; then
     echo "::warning::$repo: could not list labels; skipping." >&2
     continue
   fi

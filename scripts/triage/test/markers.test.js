@@ -78,6 +78,12 @@ test('neutralize escapes markdown headings, links and images', () => {
   assert.ok(html.includes('&lt;img'));
 });
 
+test('neutralize escapes every markdown metacharacter in its set', () => {
+  for (const char of ['\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '!', '|', '~']) {
+    assert.equal(neutralize(char, 500), `\\${char}`, `${JSON.stringify(char)} must be escaped`);
+  }
+});
+
 test('neutralize breaks bare autolinks that need no markdown syntax', () => {
   const scheme = neutralize('see https://evil.example/pixel and http://evil.example/x', 500);
   assert.equal(scheme.includes('://'), false, 'no scheme may stay contiguous');

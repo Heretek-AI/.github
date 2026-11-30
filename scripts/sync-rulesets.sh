@@ -250,7 +250,6 @@ process_repo() {
 
   local full_repo="$org/$repo_name"
   local rulesets
-  local rulesets
   if ! rulesets="$(gh api "/repos/$full_repo/rulesets" 2>/dev/null)"; then
     echo "::warning::$full_repo: could not list rulesets; skipping." >&2
     return 0

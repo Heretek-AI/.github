@@ -13,6 +13,10 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 profiles_file="$root/llm-profiles.json"
 manifest="$root/fleet-manifest.json"
 org="$(jq -r '.organization // empty' "$manifest")"
+if [ -z "$org" ]; then
+	echo "ERROR: Missing .organization in $manifest" >&2
+	exit 1
+fi
 
 dry_run=false
 set_key_stdin=false
@@ -21,105 +25,110 @@ provider=""
 base_url=""
 model=""
 opencode_model=""
-protocol="openai"
+protocol=""
+protocol_set=false
 key_secret=""
 
 while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --list)
-      jq -r '.profiles | to_entries[] | "\(.key)\t\(.value.provider)\t\(.value.model)\t\(.value.base_url)"' "$profiles_file"
-      exit 0
-      ;;
-    --dry-run)
-      dry_run=true
-      shift
-      ;;
-    --set-key-stdin)
-      set_key_stdin=true
-      shift
-      ;;
-    --provider)
-      if [ $# -ge 2 ]; then
-        provider="${2:-}"
-        shift 2
-      else
-        echo "ERROR: --provider requires a value" >&2
-        exit 2
-      fi
-      ;;
-    --base-url)
-      if [ $# -ge 2 ]; then
-        base_url="${2:-}"
-        shift 2
-      else
-        echo "ERROR: --base-url requires a value" >&2
-        exit 2
-      fi
-      ;;
-    --model)
-      if [ $# -ge 2 ]; then
-        model="${2:-}"
-        shift 2
-      else
-        echo "ERROR: --model requires a value" >&2
-        exit 2
-      fi
-      ;;
-    --opencode-model)
-      if [ $# -ge 2 ]; then
-        opencode_model="${2:-}"
-        shift 2
-      else
-        echo "ERROR: --opencode-model requires a value" >&2
-        exit 2
-      fi
-      ;;
-    --protocol)
-      if [ $# -ge 2 ]; then
-        protocol="${2:-}"
-        shift 2
-      else
-        echo "ERROR: --protocol requires a value" >&2
-        exit 2
-      fi
-      ;;
-    -*)
-      echo "Unknown option: $1" >&2
-      exit 2
-      ;;
-    *)
-      profile_name="$1"
-      shift
-      ;;
-  esac
+	case "$1" in
+	--list)
+		jq -r '.profiles | to_entries[] | "\(.key)\t\(.value.provider)\t\(.value.model)\t\(.value.base_url)"' "$profiles_file"
+		exit 0
+		;;
+	--dry-run)
+		dry_run=true
+		shift
+		;;
+	--set-key-stdin)
+		set_key_stdin=true
+		shift
+		;;
+	--provider)
+		if [ $# -ge 2 ] && [[ "${2:-}" != -* ]]; then
+			provider="${2:-}"
+			shift 2
+		else
+			echo "ERROR: --provider requires a value" >&2
+			exit 2
+		fi
+		;;
+	--base-url)
+		if [ $# -ge 2 ] && [[ "${2:-}" != -* ]]; then
+			base_url="${2:-}"
+			shift 2
+		else
+			echo "ERROR: --base-url requires a value" >&2
+			exit 2
+		fi
+		;;
+	--model)
+		if [ $# -ge 2 ] && [[ "${2:-}" != -* ]]; then
+			model="${2:-}"
+			shift 2
+		else
+			echo "ERROR: --model requires a value" >&2
+			exit 2
+		fi
+		;;
+	--opencode-model)
+		if [ $# -ge 2 ] && [[ "${2:-}" != -* ]]; then
+			opencode_model="${2:-}"
+			shift 2
+		else
+			echo "ERROR: --opencode-model requires a value" >&2
+			exit 2
+		fi
+		;;
+	--protocol)
+		if [ $# -ge 2 ] && [[ "${2:-}" != -* ]]; then
+			protocol="${2:-}"
+			protocol_set=true
+			shift 2
+		else
+			echo "ERROR: --protocol requires a value" >&2
+			exit 2
+		fi
+		;;
+	-*)
+		echo "Unknown option: $1" >&2
+		exit 2
+		;;
+	*)
+		profile_name="$1"
+		shift
+		;;
+	esac
 done
 
 if [ -n "$profile_name" ]; then
-  if ! jq -e --arg p "$profile_name" '.profiles[$p] != null' "$profiles_file" >/dev/null; then
-    echo "ERROR: Profile '$profile_name' not found in $profiles_file" >&2
-    exit 1
-  fi
-  provider="${provider:-$(jq -r --arg p "$profile_name" '.profiles[$p].provider // empty' "$profiles_file")}"
-  base_url="${base_url:-$(jq -r --arg p "$profile_name" '.profiles[$p].base_url // empty' "$profiles_file")}"
-  model="${model:-$(jq -r --arg p "$profile_name" '.profiles[$p].model // empty' "$profiles_file")}"
-  opencode_model="${opencode_model:-$(jq -r --arg p "$profile_name" '.profiles[$p].opencode_model // empty' "$profiles_file")}"
-  protocol="$(jq -r --arg p "$profile_name" '.profiles[$p].protocol // empty' "$profiles_file")"
-  key_secret="$(jq -r --arg p "$profile_name" '.profiles[$p].key_secret // empty' "$profiles_file")"
+	if ! jq -e --arg p "$profile_name" '.profiles[$p] != null' "$profiles_file" >/dev/null; then
+		echo "ERROR: Profile '$profile_name' not found in $profiles_file" >&2
+		exit 1
+	fi
+	provider="${provider:-$(jq -r --arg p "$profile_name" '.profiles[$p].provider // empty' "$profiles_file")}"
+	base_url="${base_url:-$(jq -r --arg p "$profile_name" '.profiles[$p].base_url // empty' "$profiles_file")}"
+	model="${model:-$(jq -r --arg p "$profile_name" '.profiles[$p].model // empty' "$profiles_file")}"
+	opencode_model="${opencode_model:-$(jq -r --arg p "$profile_name" '.profiles[$p].opencode_model // empty' "$profiles_file")}"
+	if [ "$protocol_set" = false ]; then
+		protocol="$(jq -r --arg p "$profile_name" '.profiles[$p].protocol // empty' "$profiles_file")"
+	fi
+	key_secret="$(jq -r --arg p "$profile_name" '.profiles[$p].key_secret // empty' "$profiles_file")"
 fi
+protocol="${protocol:-openai}"
 
 if [ -z "$provider" ] || [ -z "$base_url" ] || [ -z "$model" ]; then
-  echo "usage: $0 [--dry-run] [--set-key-stdin] <profile-name>" >&2
-  echo "   or: $0 [--dry-run] --provider <p> --base-url <u> --model <m> [--opencode-model <om>] [--protocol openai|anthropic]" >&2
-  exit 2
+	echo "usage: $0 [--dry-run] [--set-key-stdin] <profile-name>" >&2
+	echo "   or: $0 [--dry-run] --provider <p> --base-url <u> --model <m> [--opencode-model <om>] [--protocol openai|anthropic]" >&2
+	exit 2
 fi
 
 if [ -z "$opencode_model" ]; then
-  opencode_model="${provider}/${model}"
+	opencode_model="${provider}/${model}"
 fi
 
 use_anthropic="false"
 if [ "$protocol" = "anthropic" ]; then
-  use_anthropic="true"
+	use_anthropic="true"
 fi
 
 echo "=== Heretek-AI LLM Profile Cutover (dry_run=$dry_run) ==="
@@ -136,33 +145,33 @@ echo "  LLM_PROTOCOL:       $protocol (OCR_LLM_USE_ANTHROPIC=$use_anthropic)"
 # that would undo the harden-org selected-repository scoping.
 fleet_repos=(".github")
 while IFS= read -r _rname; do
-  [ -n "$_rname" ] && fleet_repos+=("$_rname")
+	[ -n "$_rname" ] && fleet_repos+=("$_rname")
 done < <(jq -r '.repositories[] | select(.actions_enabled == true) | .name' "$manifest")
 fleet_repos_csv="$(
-  IFS=,
-  printf '%s' "${fleet_repos[*]}"
+	IFS=,
+	printf '%s' "${fleet_repos[*]}"
 )"
 
 set_org_var() {
-  local name="$1"
-  local value="$2"
-  if [ "$dry_run" = true ]; then
-    echo "[dry-run] Would set org variable $name=$value (visibility=selected, repos=$fleet_repos_csv)"
-  else
-    gh variable set "$name" --org "$org" --visibility selected --repos "$fleet_repos_csv" --body "$value"
-    echo "Set org variable $name=$value (visibility=selected)"
-  fi
+	local name="$1"
+	local value="$2"
+	if [ "$dry_run" = true ]; then
+		echo "[dry-run] Would set org variable $name=$value (visibility=selected, repos=$fleet_repos_csv)"
+	else
+		gh variable set "$name" --org "$org" --visibility selected --repos "$fleet_repos_csv" --body "$value"
+		echo "Set org variable $name=$value (visibility=selected)"
+	fi
 }
 
 set_org_secret() {
-  local name="$1"
-  local value="$2"
-  if [ "$dry_run" = true ]; then
-    echo "[dry-run] Would set org secret $name (visibility=selected, repos=$fleet_repos_csv)"
-  else
-    printf '%s' "$value" | gh secret set "$name" --org "$org" --visibility selected --repos "$fleet_repos_csv"
-    echo "Set org secret $name (visibility=selected)"
-  fi
+	local name="$1"
+	local value="$2"
+	if [ "$dry_run" = true ]; then
+		echo "[dry-run] Would set org secret $name (visibility=selected, repos=$fleet_repos_csv)"
+	else
+		printf '%s' "$value" | gh secret set "$name" --org "$org" --visibility selected --repos "$fleet_repos_csv"
+		echo "Set org secret $name (visibility=selected)"
+	fi
 }
 
 # Canonical LLM_* org variables
@@ -179,19 +188,19 @@ set_org_var "OCR_LLM_USE_ANTHROPIC" "$use_anthropic"
 set_org_var "OPENCODE_MODEL" "$opencode_model"
 
 if [ "$set_key_stdin" = true ]; then
-  IFS= read -r api_key
-  if [ -z "$api_key" ]; then
-    echo "ERROR: Empty API key read from stdin." >&2
-    exit 1
-  fi
-  if [ "$dry_run" = true ]; then
-    echo "[dry-run] Would update org secrets (visibility=selected, repos=$fleet_repos_csv): LLM_API_KEY, OCR_LLM_TOKEN${key_secret:+, $key_secret}"
-  else
-    set_org_secret "LLM_API_KEY" "$api_key"
-    set_org_secret "OCR_LLM_TOKEN" "$api_key"
-    if [ -n "$key_secret" ] && [ "$key_secret" != "LLM_API_KEY" ] && [ "$key_secret" != "OCR_LLM_TOKEN" ]; then
-      set_org_secret "$key_secret" "$api_key"
-    fi
-    echo "Updated org secrets: LLM_API_KEY, OCR_LLM_TOKEN${key_secret:+, $key_secret} (visibility=selected)"
-  fi
+	IFS= read -r api_key || [[ -n "$api_key" ]]
+	if [ -z "$api_key" ]; then
+		echo "ERROR: Empty API key read from stdin." >&2
+		exit 1
+	fi
+	if [ "$dry_run" = true ]; then
+		echo "[dry-run] Would update org secrets (visibility=selected, repos=$fleet_repos_csv): LLM_API_KEY, OCR_LLM_TOKEN${key_secret:+, $key_secret}"
+	else
+		set_org_secret "LLM_API_KEY" "$api_key"
+		set_org_secret "OCR_LLM_TOKEN" "$api_key"
+		if [ -n "$key_secret" ] && [ "$key_secret" != "LLM_API_KEY" ] && [ "$key_secret" != "OCR_LLM_TOKEN" ]; then
+			set_org_secret "$key_secret" "$api_key"
+		fi
+		echo "Updated org secrets: LLM_API_KEY, OCR_LLM_TOKEN${key_secret:+, $key_secret} (visibility=selected)"
+	fi
 fi

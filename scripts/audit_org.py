@@ -795,7 +795,7 @@ def check_repo(
             f"private vulnerability reporting for `{name}`",
             findings,
         )
-        if pvr is not None and pvr.get("enabled") is not True:
+        if pvr is not None and (not isinstance(pvr, dict) or pvr.get("enabled") is not True):
             info["repo_security"].append(
                 f"`{name}` private vulnerability reporting is not enabled"
             )
@@ -1406,7 +1406,7 @@ def audit_org(manifest: dict[str, Any]) -> dict[str, Any]:
         "org secret `ORG_SYNC_TOKEN`",
         findings,
     )
-    if sync_meta is not None and sync_meta.get("visibility") != "selected":
+    if sync_meta is not None and (not isinstance(sync_meta, dict) or sync_meta.get("visibility") != "selected"):
         findings["p0_security"].append(
             "`ORG_SYNC_TOKEN` visibility is not `selected` "
             f"(expected `selected` -> `{org}/.github` only)"

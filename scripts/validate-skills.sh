@@ -34,8 +34,28 @@ for skill_md in "$skills_dir"/*/SKILL.md; do
   fi
 
   frontmatter="$(awk 'NR==1 && $0=="---" {in_fm=1; next} in_fm && $0=="---" {exit} in_fm {print}' "$skill_md")"
-  name_val="$(printf '%s' "$frontmatter" | python3 -c 'import sys, yaml; data = yaml.safe_load(sys.stdin.read() or "{}") or {}; print(data.get("name", "") or "")')"
-  desc_val="$(printf '%s' "$frontmatter" | python3 -c 'import sys, yaml; data = yaml.safe_load(sys.stdin.read() or "{}") or {}; print(data.get("description", "") or "")')"
+  # Single PyYAML parse per skill: mapping-guarded, reports name + raw
+  # description length (no print-repr round-trip). Fails with an actionable
+  # message (not a traceback) when PyYAML is not installed.
+  parse_out="$(printf '%s' "$frontmatter" | python3 -c 'import sys
+try:
+    import yaml
+except ImportError:
+    print("ERROR: PyYAML is required: python3 -m pip install PyYAML", file=sys.stderr)
+    sys.exit(2)
+data = yaml.safe_load(sys.stdin.read() or "{}")
+if not isinstance(data, dict):
+    data = {}
+name = data.get("name", "")
+desc = data.get("description", "")
+if not isinstance(name, str):
+    name = ""
+if not isinstance(desc, str):
+    desc = ""
+print(name)
+print(len(desc))')"
+  name_val="$(printf '%s\n' "$parse_out" | sed -n '1p')"
+  desc_len="$(printf '%s\n' "$parse_out" | sed -n '2p')"
 
   # 3. Validate name matches directory and spec regex ^[a-z0-9]+(-[a-z0-9]+)*$ (1-64 chars)
   if [ -z "$name_val" ]; then
@@ -50,11 +70,11 @@ for skill_md in "$skills_dir"/*/SKILL.md; do
   fi
 
   # 4. Validate description (1-1024 chars)
-  if [ -z "$desc_val" ]; then
+  if [ "$desc_len" -eq 0 ]; then
     echo "::error file=$skill_md::Missing required 'description' field in frontmatter"
     status=1
-  elif [ "${#desc_val}" -gt 1024 ]; then
-    echo "::error file=$skill_md::Description exceeds 1024 characters (${#desc_val})"
+  elif [ "$desc_len" -gt 1024 ]; then
+    echo "::error file=$skill_md::Description exceeds 1024 characters (${desc_len})"
     status=1
   fi
 done

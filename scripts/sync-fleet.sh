@@ -78,7 +78,7 @@ trap 'rm -rf "$work_tmp"' EXIT
 # the number of refs pinned to stdout; unresolved refs warn on stderr.
 pin_workflow_actions() {
   local clone_dir="$1"
-  local wf line re prefix owner_repo path ref suffix quote key sha out tmp pinned
+  local wf line re prefix owner_repo path ref suffix quote key sha out tmp pinned unpinned
   local -A resolved=()
   local -A warned=()
 
@@ -312,6 +312,7 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
     # enforces sha_pinning_required: true; tag refs fail workflow startup).
     if ! pinned_count="$(pin_workflow_actions "$clone_dir")"; then
       echo "::error::$full_repo has unpinned action refs; skipping PR." >&2
+      git -C "$clone_dir" checkout -- . 2>/dev/null || rm -rf "$clone_dir"
       continue
     fi
     if [ "$pinned_count" -gt 0 ]; then
