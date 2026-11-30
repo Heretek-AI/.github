@@ -1,6 +1,9 @@
 # Fleet-sync canary evidence (dry-run only, no live push)
 
-- Head: `6e67bd3` (Merge branch `teamwork/fleet-sync-harden-20261130-fleet-p1` into `teamwork/fleet-sync-harden-20261130-fleet-p2`; P0+P1+P2)
+- Head: `0817075` (Merge `teamwork/fleet-sync-harden-20261130-fleet-p2` incl. secfix `bca621c`; P0+P1+P2)
+- Previous evidence head: `6e67bd3` (pre-secfix). Secfix `bca621c` merged, no conflicts, evidence re-run below.
+- Secfix `bca621c` (P2 pre-merge audit close): F1 HIGH allowlist single-load (deleted re-init wipe, post-init fail-closed assertions on non-empty patterns + boolean github_owned); F2 LOW repo_name charset guard + lefthook_template containment guard in `sync_one_repo`; F3 LOW `--repo ''` fail-closed (`[ -n "${2:-}" ]`) in `sync-repo-settings.sh` + `sync-rulesets.sh`. R4 (dispatch wrappers, cache+retry, gate) intact.
+- Merge source: local `teamwork/fleet-sync-harden-20261130-fleet-p2` (origin does not carry the teamwork ref; `git fetch origin <ref>` fails — merged local branch, verified `bca621c` in log).
 - Base: pre-P0 `3890426`; R4 kept, no revert.
 - Policy: dry-run only. No `gh`, no push, no live `harden-org.sh`. No `summary.md` at repo root.
 - Network: available (dry-runs cloned live repos). Offline fallback was not needed.
@@ -13,12 +16,16 @@
   watch checks (`gh pr checks --watch`), then full fleet. `ProxmoxVE` keeps
   `sync_workflows: false` (upstream-tracking fork, explicit exception — never blind-forced).
 
-## Static checks (all green)
+## Static checks (all green, re-run post-secfix @0817075)
+
+> Re-run after merging secfix `bca621c` (round 2). Network available — full
+> `--dry-run` (12 repos, EXIT 0) plus both canary singles green. Offline
+> fallback was not needed.
 
 ### `bash -n scripts/*.sh`
 ```
 $ for f in scripts/*.sh; do bash -n "$f"; done
-EXIT: 0 (no output — all parse clean)
+EXIT: 0 (no output — all parse clean; re-run post-secfix @0817075)
 ```
 
 ### `shellcheck scripts/*.sh`
@@ -26,7 +33,7 @@ EXIT: 0 (no output — all parse clean)
 $ shellcheck scripts/sync-fleet.sh scripts/harden-org.sh scripts/sync-labels.sh \
     scripts/sync-rulesets.sh scripts/sync-repo-settings.sh scripts/sync-custom-properties.sh \
     scripts/set-llm-profile.sh scripts/validate-skills.sh scripts/hygiene-backfill.sh
-EXIT: 0 (no findings)
+EXIT: 0 (no findings; re-run post-secfix @0817075)
 ```
 
 ### `jq empty` on all JSONs
@@ -60,8 +67,24 @@ INFO audit: ... completed ./.github/workflows/fleet-sync.yml
 INFO audit: ... completed ./.github/workflows/harden-org.yml
 ... (29 workflows/files completed)
 No findings to report. Good job! (1 ignored, 29 suppressed)
-EXIT: 0
+EXIT: 0 (re-run post-secfix @0817075)
 ```
+
+## Post-secfix re-run (round 2, @0817075, network available)
+
+- Merged `bca621c` (local `teamwork/fleet-sync-harden-20261130-fleet-p2`;
+  `git fetch origin <ref>` has no such remote ref) via
+  `git merge --no-edit teamwork/fleet-sync-harden-20261130-fleet-p2` — clean,
+  3 files (`scripts/sync-fleet.sh`, `scripts/sync-repo-settings.sh`,
+  `scripts/sync-rulesets.sh`), `docs/canary-evidence.md` kept.
+- `scripts/sync-fleet.sh --dry-run`: EXIT 0, 12 repos processed
+  (`@0817075`, full output tail verified: bilderberg + mo-vidia green).
+- `--repo bilderberg --dry-run`: EXIT 0, 1 repo (`@0817075`, full output above).
+- `--repo opencode-teamwork-v2 --dry-run`: EXIT 0, 1 repo (tail verified).
+- `shellcheck` (9 scripts): EXIT 0. `jq empty` (4 JSONs): all OK.
+  `bash -n`: clean. `py_compile audit_org.py`: OK. `validate-skills.sh`: 5 skills OK.
+- `zizmor 1.33.1`: EXIT 0, no findings (1 ignored, 29 suppressed).
+- No `summary.md` at repo root (verified `ls` fails).
 
 ## Dry-run evidence (verbatim excerpts)
 
