@@ -146,7 +146,7 @@ jobs:
           && inputs.upload_sarif
           && hashFiles('secfoo-results.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
+        uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-action v4.39.5 / codeql-bundle-v2.27.6
         with:
           sarif_file: secfoo-results.sarif
           category: secfoo-audit

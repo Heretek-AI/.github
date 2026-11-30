@@ -1,0 +1,136 @@
+name: OSV-Scanner
+
+# Reusable OSV dependency-vulnerability scan (OSV.dev database) with SARIF
+# upload to GitHub Code Scanning. Advisory (non-blocking) by default while
+# calibrating across the fleet: set `fail-on-vuln` to true to enforce.
+#
+# This mirrors the upstream google/osv-scanner-action reusable workflow path
+# (scan via the osv-scanner-action + osv-reporter-action sub-actions, never
+# the legacy google/osv-scanner CLI repo), re-pinned to the fleet-enforced
+# codeql-bundle SARIF uploader and with artifact uploads removed (SARIF-only).
+#
+# Call it from a repository:
+#
+#   jobs:
+#     osv-scan:
+#       uses: Heretek-AI/.github/.github/workflows/osv-scanner-reusable.yml@<commit sha> # main
+#       with:
+#         fail-on-vuln: false
+#         upload-sarif: true
+
+on:
+  workflow_call:
+    inputs:
+      scan-args:
+        description: Custom osv-scanner arguments (see https://google.github.io/osv-scanner/usage/ for options; you cannot set --format or --output).
+        type: string
+        default: |-
+          -r
+          ./
+      results-file-name:
+        description: File name of the result SARIF file.
+        type: string
+        default: results.sarif
+      upload-sarif:
+        description: Whether to upload to Security > Code Scanning.
+        type: boolean
+        required: false
+        default: true
+      fail-on-vuln:
+        description: Whether to fail the job when vulnerabilities are found (false = advisory warning only).
+        type: boolean
+        default: false
+      checkout-submodules:
+        description: Whether to check out submodules or not.
+        type: boolean
+        default: false
+      ref:
+        description: Whether to checkout a custom branch/tag/commit for scanning other than the default branch.
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  osv-scan:
+    name: OSV dependency scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Required to upload SARIF file to CodeQL. See: https://github.com/github/codeql-action/issues/2117
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      # GitHub-hosted runners only: remove or gate this step when running on
+      # self-hosted runners (see resolve-runner.yml), where the agent cannot
+      # install.
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      # `ref` is a maintainer-controlled workflow_call input (default: the
+      # calling workflow's SHA), not PR-controlled data: CodeQL flags any
+      # variable checkout ref, but this runs with least-privilege permissions
+      # (contents:read, no code execution — the scanner only reads lockfiles)
+      # and `persist-credentials: false`, so a hostile ref cannot escalate.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: ${{ inputs.checkout-submodules }}
+          ref: ${{ inputs.ref }}
+
+      - name: Run scanner
+        id: scan
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        env:
+          GOTOOLCHAIN: auto
+        with:
+          scan-args: |-
+            --output=results.json
+            --format=json
+            ${{ inputs.scan-args }}
+        continue-on-error: true
+
+      # osv-scanner exits non-zero both when it finds vulnerabilities, which the
+      # reporter step below is responsible for acting on, and when the scan itself
+      # fails, so the continue-on-error above cannot tell the two apart. A scan that
+      # fails writes no results file, and the reporter treats a missing --new file as
+      # "no vulnerabilities found" and exits 0, which would turn a failed scan into a
+      # passing check. Report only on a scan that produced results.
+      - name: Check that the scan completed
+        if: ${{ steps.scan.outcome == 'failure' }}
+        env:
+          RESULTS: results.json
+        run: |
+          if [ ! -s "${RESULTS}" ]; then
+            echo "::error::OSV-Scanner failed without writing ${RESULTS}, so there are no results to report on. Failing the job rather than reporting no vulnerabilities found. See the \"Run scanner\" step for the cause."
+            exit 1
+          fi
+
+      - name: Run osv-scanner-reporter
+        id: reporter
+        continue-on-error: ${{ !inputs.fail-on-vuln }}
+        uses: google/osv-scanner-action/osv-reporter-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --output=${{ inputs.results-file-name }}
+            --new=results.json
+            --gh-annotations=false
+            --fail-on-vuln=${{ inputs.fail-on-vuln }}
+
+      - name: Upload OSV SARIF to GitHub Security
+        # Guard on file existence like the Scorecard workflow: if the reporter
+        # failed before producing SARIF, error visibly instead of letting
+        # `continue-on-error` swallow the missing-report condition.
+        if: ${{ always() && inputs.upload-sarif && hashFiles(inputs.results-file-name) != '' }}
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-action v4.39.5 / codeql-bundle-v2.27.6
+        with:
+          sarif_file: ${{ inputs.results-file-name }}
+
+      - name: Emit advisory warning on OSV findings
+        if: steps.reporter.outcome == 'failure' && !inputs.fail-on-vuln
+        run: |
+          echo "::warning::OSV-Scanner reported vulnerabilities (advisory mode; inspect logs or SARIF results)."

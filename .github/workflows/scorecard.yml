@@ -1,0 +1,78 @@
+name: Scorecard
+
+# Reusable OpenSSF Scorecard supply-chain analysis with SARIF upload to
+# GitHub Code Scanning. Advisory (non-blocking) by default while calibrating
+# across the fleet: Scorecard reports findings but never fails the job.
+#
+# Call it from a repository:
+#
+#   jobs:
+#     scorecard:
+#       uses: Heretek-AI/.github/.github/workflows/scorecard.yml@<commit sha> # main
+#       with:
+#         publish_results: true
+#         upload_sarif: true
+
+on:
+  workflow_call:
+    inputs:
+      publish_results:
+        description: Publish Scorecard results (badge + REST API visibility).
+        type: boolean
+        default: true
+      upload_sarif:
+        description: Upload SARIF results to GitHub Security / Code Scanning.
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  analysis:
+    name: Scorecard supply-chain analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # Documented minimums for ossf/scorecard-action: contents to check out,
+      # security-events to upload SARIF, id-token to publish results, and
+      # actions: read so the codeql SARIF upload can resolve the run.
+      contents: read
+      security-events: write
+      id-token: write
+      actions: read
+    steps:
+      # GitHub-hosted runners only: remove or gate this step when running on
+      # self-hosted runners (see resolve-runner.yml), where the agent cannot
+      # install.
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run OpenSSF Scorecard
+        id: scorecard
+        # Advisory: Scorecard exits 0 for findings, but action/runtime failures
+        # (API errors, publish failures) must not fail the job while calibrating.
+        continue-on-error: true
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: ${{ inputs.publish_results }}
+
+      - name: Emit advisory warning on Scorecard failure
+        if: steps.scorecard.outcome == 'failure'
+        run: |
+          echo "::warning::Scorecard scan step failed (advisory mode; review job logs for details)."
+
+      - name: Upload Scorecard SARIF to GitHub Security
+        if: always() && inputs.upload_sarif && hashFiles('results.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-action v4.39.5 / codeql-bundle-v2.27.6
+        with:
+          sarif_file: results.sarif
+          category: ossf-scorecard

@@ -1,0 +1,140 @@
+name: Release SBOM
+
+# Release-only SBOM + provenance attestation + keyless signing flow.
+#
+# Called ONLY from a release-gated caller (templates/workflows/release-sbom.yml,
+# `on: release: types: [published]`). Never from pull_request: provenance
+# attestation and keyless cosign signing mint release identity via OIDC and must
+# not run per-PR.
+#
+# Produces a workflow artifact (anchore SBOM upload); SARIF upload is
+# intentionally absent — SARIF is not required for SBOM.
+#
+# Call it from a repository:
+#
+#   jobs:
+#     release-sbom:
+#       uses: Heretek-AI/.github/.github/workflows/release-sbom.yml@<commit sha> # main
+#       with:
+#         upload-release-assets: true
+
+on:
+  workflow_call:
+    inputs:
+      path:
+        description: Path to the directory to scan for the SBOM.
+        type: string
+        default: "./"
+      format:
+        description: "SBOM format to export. Supported: spdx-json, cyclonedx-json (output filename is derived from the format)."
+        type: string
+        default: spdx-json
+      artifact-name:
+        description: Name of the uploaded SBOM workflow artifact.
+        type: string
+        default: sbom
+      upload-release-assets:
+        description: "Attach the SBOM to the GitHub release (requires contents:write, granted below)."
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  sbom:
+    name: SBOM + attest + sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Defense-in-depth: the caller template is already `release: [published]`
+    # only, but as a reusable this job could be invoked from any event. Never
+    # mint release OIDC identity per-PR: enforce the release context here.
+    if: github.event_name == 'release' && github.event.action == 'published'
+    permissions:
+      # contents: write attaches the SBOM to the release (upload-release-assets).
+      # id-token: write mints the OIDC identity for provenance attestation and
+      # keyless cosign signing. attestations: write stores the attestation.
+      # This job runs release-only (see caller), never per-PR.
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      # GitHub-hosted runners only: remove or gate this step when running on
+      # self-hosted runners (see resolve-runner.yml), where the agent cannot
+      # install.
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # `inputs.format` is caller-configurable but every downstream path
+      # (attestation subject, cosign signing, artifact/release uploads) must
+      # reference the same file: derive it here and use the output everywhere.
+      - name: Resolve SBOM filename
+        id: sbom-file
+        env:
+          SBOM_FORMAT: ${{ inputs.format }}
+        run: |
+          case "$SBOM_FORMAT" in
+            spdx-json) echo "name=sbom.spdx.json" >> "$GITHUB_OUTPUT" ;;
+            cyclonedx-json) echo "name=sbom.cdx.json" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::Unsupported SBOM format '$SBOM_FORMAT'. Supported: spdx-json, cyclonedx-json."
+              exit 1
+              ;;
+          esac
+
+      - name: Generate SBOM with Anchore
+        uses: anchore/sbom-action@43a17d6e7add2b5535efe4dcae9952337c479a93 # v0.20.11
+        with:
+          path: ${{ inputs.path }}
+          format: ${{ inputs.format }}
+          artifact-name: ${{ inputs.artifact-name }}
+          output-file: ${{ steps.sbom-file.outputs.name }}
+          upload-artifact: true
+          upload-release-assets: ${{ inputs.upload-release-assets }}
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.sbom-file.outputs.name }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@ba7bc0a3fef59531c69a25acd34668d6d3fe6f22 # v4.1.0
+        with:
+          cosign-release: v3.0.3
+
+      - name: Sign SBOM (keyless, OIDC)
+        env:
+          SBOM_FILE: ${{ steps.sbom-file.outputs.name }}
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes "$SBOM_FILE" \
+            --output-signature "$SBOM_FILE.sig" \
+            --output-certificate "$SBOM_FILE.pem"
+
+      - name: Upload SBOM signatures
+        uses: actions/upload-artifact@89ef406dd8d7e03cfd12d9e0a4a378f454709029 # v4.3.5
+        with:
+          name: sbom-signatures
+          path: |
+            ${{ steps.sbom-file.outputs.name }}.sig
+            ${{ steps.sbom-file.outputs.name }}.pem
+
+      # The Anchore action attaches the SBOM itself to the release, but the
+      # cosign signature/certificate would otherwise live only as a workflow
+      # artifact: attach them too so release consumers get verification
+      # materials alongside the SBOM.
+      - name: Attach signatures to release
+        if: ${{ inputs.upload-release-assets }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SBOM_FILE: ${{ steps.sbom-file.outputs.name }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG_NAME" \
+            "$SBOM_FILE.sig" "$SBOM_FILE.pem" --clobber
