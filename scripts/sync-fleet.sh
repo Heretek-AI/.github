@@ -47,6 +47,21 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# Validate filters up front: --tier accepts only 1|2, and --repo must name a
+# repository present in fleet-manifest.json. Invalid filters fail fast with
+# usage instead of silently syncing nothing.
+if [ -n "$filter_tier" ] && [ "$filter_tier" != "1" ] && [ "$filter_tier" != "2" ]; then
+  echo "usage: $0 [--dry-run] [--repo <repo-name>] [--tier <1|2>]" >&2
+  echo "error: --tier must be 1 or 2 (got '$filter_tier')" >&2
+  exit 2
+fi
+
+if [ -n "$filter_repo" ] && ! jq -e --arg r "$filter_repo" \
+  '.repositories[] | select(.name == $r)' "$manifest" >/dev/null; then
+  echo "error: --repo '$filter_repo' matches no repository in fleet-manifest.json" >&2
+  exit 1
+fi
+
 org="$(jq -r '.organization' "$manifest")"
 sync_branch="$(jq -r '.sync_branch' "$manifest")"
 source_sha="$(git -C "$root" rev-parse HEAD)"
@@ -167,22 +182,25 @@ fi
 
 echo "=== Heretek-AI Fleet Sync v2 (@$short_sha, dry_run=$dry_run, tier=${filter_tier:-all}) ==="
 
-while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; do
-  if [ -n "$filter_repo" ] && [ "$repo_name" != "$filter_repo" ]; then
-    continue
-  fi
-  if [ -n "$filter_tier" ] && [ "$tier" != "$filter_tier" ]; then
-    continue
-  fi
-
+# Per-repository sync body. Runs once per manifest entry that passes the
+# filters. Every fallible step guards with `|| return 1` (never bare `set -e`
+# reliance: errexit is suppressed inside functions invoked in a condition, so
+# explicit guards are what isolate one repository's failure). The caller warns
+# and continues with the remaining repositories on any non-zero return, so a
+# single broken clone, missing template, or failed push can never abort the
+# whole fleet run.
+sync_one_repo() {
+  local repo_name="$1" tier="$2" profile="$3" actions_enabled="$4" sync_workflows="$5"
+  local full_repo clone_dir default_branch
   full_repo="$org/$repo_name"
   echo "--- Processing $full_repo (tier=$tier, profile=$profile, actions_enabled=$actions_enabled, sync_workflows=$sync_workflows) ---"
 
   # Skip archived repositories defensively
+  local is_archived
   is_archived="$(gh api "/repos/$full_repo" --jq '.archived' 2>/dev/null || echo "true")"
   if [ "$is_archived" = "true" ]; then
     echo "::notice::$full_repo is archived or inaccessible; skipping."
-    continue
+    return 0
   fi
 
   # 1. Sync organization labels
@@ -196,33 +214,33 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
   clone_dir="$work_tmp/$repo_name"
   if ! gh repo clone "$full_repo" "$clone_dir" -- --depth=1 2>/dev/null; then
     echo "::warning::Could not clone $full_repo; skipping."
-    continue
+    return 0
   fi
 
   # Skip empty repositories with no commits
   if ! git -C "$clone_dir" rev-parse --verify HEAD >/dev/null 2>&1; then
     echo "::notice::$full_repo has no commits on default branch; skipping."
-    continue
+    return 0
   fi
 
-  default_branch="$(git -C "$clone_dir" rev-parse --abbrev-ref HEAD)"
-  git -C "$clone_dir" checkout -B "$sync_branch"
+  default_branch="$(git -C "$clone_dir" rev-parse --abbrev-ref HEAD)" || return 1
+  git -C "$clone_dir" checkout -B "$sync_branch" || return 1
 
   # 3. Copy stack-specific lefthook.yml
-  lefthook_tpl="$(jq -r --arg p "$profile" '.profiles[$p].lefthook_template' "$manifest")"
-  cp "$root/$lefthook_tpl" "$clone_dir/lefthook.yml"
+  lefthook_tpl="$(jq -r --arg p "$profile" '.profiles[$p].lefthook_template' "$manifest")" || return 1
+  cp "$root/$lefthook_tpl" "$clone_dir/lefthook.yml" || return 1
 
   # 4. Seed .editorconfig if missing
-  sync_editorconfig="$(jq -r --arg p "$profile" '.profiles[$p].sync_editorconfig // false' "$manifest")"
+  sync_editorconfig="$(jq -r --arg p "$profile" '.profiles[$p].sync_editorconfig // false' "$manifest")" || return 1
   if [ "$sync_editorconfig" = "true" ] && [ ! -f "$clone_dir/.editorconfig" ]; then
-    cp "$root/templates/configs/.editorconfig" "$clone_dir/.editorconfig"
+    cp "$root/templates/configs/.editorconfig" "$clone_dir/.editorconfig" || return 1
   fi
 
   # Native formatting gates compare checkout line endings against
   # .editorconfig; seed .gitattributes so Windows checkouts stay LF too.
-  sync_gitattributes="$(jq -r --arg p "$profile" '.profiles[$p].sync_gitattributes // false' "$manifest")"
+  sync_gitattributes="$(jq -r --arg p "$profile" '.profiles[$p].sync_gitattributes // false' "$manifest")" || return 1
   if [ "$sync_gitattributes" = "true" ] && [ ! -f "$clone_dir/.gitattributes" ]; then
-    cp "$root/templates/configs/.gitattributes" "$clone_dir/.gitattributes"
+    cp "$root/templates/configs/.gitattributes" "$clone_dir/.gitattributes" || return 1
   fi
 
   # Seed the managed CodeRabbit config so automated org-sync PRs are excluded
@@ -234,42 +252,48 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
   # managed marker is never overwritten.
   coderabbit_marker="Managed by Heretek-AI/.github fleet-sync"
   if [ ! -f "$clone_dir/.coderabbit.yaml" ]; then
-    cp "$root/templates/configs/coderabbit.yaml" "$clone_dir/.coderabbit.yaml"
+    cp "$root/templates/configs/coderabbit.yaml" "$clone_dir/.coderabbit.yaml" || return 1
     echo "$repo_name: seeded .coderabbit.yaml from templates/configs/coderabbit.yaml"
   elif grep -qF "$coderabbit_marker" "$clone_dir/.coderabbit.yaml"; then
-    cp "$root/templates/configs/coderabbit.yaml" "$clone_dir/.coderabbit.yaml"
+    cp "$root/templates/configs/coderabbit.yaml" "$clone_dir/.coderabbit.yaml" || return 1
   else
     echo "::notice::$full_repo has a custom .coderabbit.yaml without the fleet-sync marker; leaving it unchanged."
   fi
 
   # 5. Sync canonical Agent Skills into .agents/skills/ and harness symlinks
-  mkdir -p "$clone_dir/.agents/skills"
+  mkdir -p "$clone_dir/.agents/skills" || return 1
   for skill_dir in "$root"/skills/*/; do
     [ -d "$skill_dir" ] || continue
     skill_name="$(basename "$skill_dir")"
-    rm -rf "$clone_dir/.agents/skills/$skill_name"
-    cp -R "$skill_dir" "$clone_dir/.agents/skills/$skill_name"
+    rm -rf "$clone_dir/.agents/skills/$skill_name" || return 1
+    cp -R "$skill_dir" "$clone_dir/.agents/skills/$skill_name" || return 1
   done
 
   # Ensure cross-agent discovery symlinks (.opencode/skills, .claude/skills, .github/skills)
   for harness_dir in .opencode .claude .github; do
-    mkdir -p "$clone_dir/$harness_dir"
+    mkdir -p "$clone_dir/$harness_dir" || return 1
     if [ ! -e "$clone_dir/$harness_dir/skills" ] && [ ! -L "$clone_dir/$harness_dir/skills" ]; then
-      ln -s ../.agents/skills "$clone_dir/$harness_dir/skills"
+      ln -s ../.agents/skills "$clone_dir/$harness_dir/skills" || return 1
     fi
   done
 
   # Repositories commonly ignore .agents/ (local agent state). Fleet skills are
-  # tracked source, so add a later negation when the ignore rule is present.
-  if [ -f "$clone_dir/.gitignore" ] && grep -qxF '.agents/' "$clone_dir/.gitignore"; then
-    printf '\n# Fleet-managed Agent Skills are tracked\n!.agents/\n' >>"$clone_dir/.gitignore"
+  # tracked source, so add a later negation when an ignore rule for the
+  # directory is present. The negation itself is the idempotency gate: once
+  # `!.agents/` is recorded, repeated runs append nothing, so re-syncs of an
+  # already-synced repository are zero-diff. The ignore matcher accepts the
+  # `.agents/`, `/.agents/`, and `.agents` spellings.
+  if [ -f "$clone_dir/.gitignore" ] &&
+    grep -qE '^[[:space:]]*/?\.agents/?[[:space:]]*$' "$clone_dir/.gitignore" &&
+    ! grep -qF '!.agents/' "$clone_dir/.gitignore"; then
+    printf '\n# Fleet-managed Agent Skills are tracked\n!.agents/\n' >>"$clone_dir/.gitignore" || return 1
   fi
 
   # 6. For workflow-enabled repos (unless sync_workflows is false), sync
   # .github/actionlint.yaml, refresh org-managed hygiene/ocr callers, and bump SHAs
   if [ "$actions_enabled" = "true" ] && [ "$sync_workflows" = "true" ]; then
-    mkdir -p "$clone_dir/.github/workflows"
-    cp "$root/.github/actionlint.yaml" "$clone_dir/.github/actionlint.yaml"
+    mkdir -p "$clone_dir/.github/workflows" || return 1
+    cp "$root/.github/actionlint.yaml" "$clone_dir/.github/actionlint.yaml" || return 1
 
     # Refresh hygiene.yml / ocr.yml when the caller is missing or still uses
     # an insecure pattern (pull_request_target or secrets: inherit). Safe
@@ -282,11 +306,11 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
       reusable_file="${entry##*:}"
       caller_path="$clone_dir/.github/workflows/$caller_file"
       if [ ! -f "$caller_path" ]; then
-        cp "$root/templates/workflows/$caller_file" "$caller_path"
+        cp "$root/templates/workflows/$caller_file" "$caller_path" || return 1
         echo "$repo_name: bootstrapped .github/workflows/$caller_file from templates/workflows/$caller_file"
       elif grep -qF "Heretek-AI/.github/.github/workflows/$reusable_file" "$caller_path"; then
         if grep -qE 'pull_request_target:|secrets:[[:space:]]*inherit' "$caller_path"; then
-          cp "$root/templates/workflows/$caller_file" "$caller_path"
+          cp "$root/templates/workflows/$caller_file" "$caller_path" || return 1
           echo "$repo_name: refreshed .github/workflows/$caller_file from templates/workflows/$caller_file"
         else
           echo "$repo_name: kept .github/workflows/$caller_file (org-managed, no insecure trigger or inherited secrets)"
@@ -302,10 +326,10 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
       [ -f "$wf" ] || continue
       sed -i -E \
         "s|(Heretek-AI/\.github/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml)@[0-9a-f]{40}([[:space:]]*#.*)?|\1@${source_sha} # main|g" \
-        "$wf"
+        "$wf" || return 1
       sed -i -E \
         "s|(tooling_ref:[[:space:]]*)[0-9a-f]{40}([[:space:]]*(#.*)?)|\1${source_sha}\2|g" \
-        "$wf"
+        "$wf" || return 1
     done
 
     # Pin third-party action/workflow refs to full commit SHAs (the org
@@ -313,41 +337,50 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
     if ! pinned_count="$(pin_workflow_actions "$clone_dir")"; then
       echo "::error::$full_repo has unpinned action refs; skipping PR." >&2
       git -C "$clone_dir" checkout -- . 2>/dev/null || rm -rf "$clone_dir"
-      continue
+      return 0
     fi
     if [ "$pinned_count" -gt 0 ]; then
       echo "$repo_name: pinned $pinned_count action ref(s)"
     fi
   elif [ "$actions_enabled" = "true" ]; then
+    # EXCEPTION DESIGN — sync_workflows: false (currently ProxmoxVE, an
+    # upstream-tracking fork). Workflow sync AND third-party action pinning
+    # are both skipped here so inherited upstream workflow files stay
+    # pristine per the fork's `Upstream files untouched` guard; never force
+    # workflow sync onto such repositories. Labels, Lefthook, .editorconfig,
+    # .coderabbit.yaml, and Agent Skills/.gitignore still sync above.
+    # Upstream workflow findings on these repos (e.g. pull_request_target,
+    # App-token permissions) are accepted upstream risk, not org drift —
+    # see fleet-manifest.json `_exception_design` and AGENTS.md.
     echo "::notice::$full_repo sets sync_workflows=false (upstream-tracking fork); skipping workflow sync and pinning."
   fi
 
   # 7. Check if anything changed
   if [ -z "$(git -C "$clone_dir" status --porcelain)" ]; then
     echo "$full_repo: already up to date with @$short_sha"
-    continue
+    return 0
   fi
 
-  git -C "$clone_dir" status --short
+  git -C "$clone_dir" status --short || true
 
   if [ "$dry_run" = true ]; then
     echo "[dry-run] Would commit and open/update PR on $full_repo ($sync_branch -> $default_branch)"
-    continue
+    return 0
   fi
 
   # 8. Commit with DCO sign-off (web_commit_signoff_required: true) and open/update PR
-  git -C "$clone_dir" config user.name "$sync_name"
-  git -C "$clone_dir" config user.email "$sync_email"
-  git -C "$clone_dir" add -A
+  git -C "$clone_dir" config user.name "$sync_name" || return 1
+  git -C "$clone_dir" config user.email "$sync_email" || return 1
+  git -C "$clone_dir" add -A || return 1
   # .agents/ is often ignored; force-add the synced skills and harness links so
   # the PR actually carries them.
   git -C "$clone_dir" add -f .agents .opencode/skills .claude/skills .github/skills 2>/dev/null || true
-  git -C "$clone_dir" commit --signoff -m "chore(org-sync): propagate Heretek-AI/.github@$short_sha standards"
+  git -C "$clone_dir" commit --signoff -m "chore(org-sync): propagate Heretek-AI/.github@$short_sha standards" || return 1
   if ! remote_out="$(git -C "$clone_dir" ls-remote --heads origin "$sync_branch" 2>/dev/null)"; then
     echo "::warning::Could not ls-remote $sync_branch for $full_repo; skipping push to avoid clobbering remote." >&2
-    continue
+    return 0
   fi
-  remote_sha="$(printf '%s\n' "$remote_out" | awk '{print $1}')"
+  remote_sha="$(printf '%s\n' "$remote_out" | awk '{print $1}')" || return 1
   if [ -n "$remote_sha" ]; then
     push_cmd=(git -C "$clone_dir" push --force-with-lease="$sync_branch:$remote_sha" origin "$sync_branch")
   else
@@ -355,7 +388,7 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
   fi
   if ! "${push_cmd[@]}"; then
     echo "::warning::Failed to push $sync_branch to $full_repo; continuing with remaining repositories."
-    continue
+    return 0
   fi
 
   pr_title="chore(org-sync): sync Heretek-AI/.github@$short_sha standards (tier-$tier / $profile)"
@@ -387,12 +420,38 @@ Tracked by \`Heretek-AI/.github\` organization standardization.
 EOF
   )"
 
-  existing_pr="$(gh pr list --repo "$full_repo" --head "$sync_branch" --base "$default_branch" --json number --jq '.[0].number // empty')"
+  existing_pr="$(gh pr list --repo "$full_repo" --head "$sync_branch" --base "$default_branch" --json number --jq '.[0].number // empty')" || return 1
   if [ -n "$existing_pr" ]; then
-    gh pr edit "$existing_pr" --repo "$full_repo" --title "$pr_title" --body "$pr_body" >/dev/null
+    gh pr edit "$existing_pr" --repo "$full_repo" --title "$pr_title" --body "$pr_body" >/dev/null || return 1
     echo "$full_repo: updated PR #$existing_pr"
   else
-    pr_url="$(gh pr create --repo "$full_repo" --head "$sync_branch" --base "$default_branch" --title "$pr_title" --body "$pr_body" --label "org-sync")"
+    pr_url="$(gh pr create --repo "$full_repo" --head "$sync_branch" --base "$default_branch" --title "$pr_title" --body "$pr_body" --label "org-sync")" || return 1
     echo "$full_repo: created $pr_url"
   fi
+}
+
+matched=0
+while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; do
+  if [ -n "$filter_repo" ] && [ "$repo_name" != "$filter_repo" ]; then
+    continue
+  fi
+  if [ -n "$filter_tier" ] && [ "$tier" != "$filter_tier" ]; then
+    continue
+  fi
+
+  matched=$((matched + 1))
+  # Per-repo isolation: a failure inside sync_one_repo only warns here; the
+  # loop always continues with the remaining repositories.
+  if ! sync_one_repo "$repo_name" "$tier" "$profile" "$actions_enabled" "$sync_workflows"; then
+    echo "::warning::$org/$repo_name sync failed; continuing with remaining repositories."
+  fi
 done < <(jq -r '.repositories[] | [.name, (.tier | tostring), .profile, (.actions_enabled | tostring), ((if has("sync_workflows") then .sync_workflows else true end) | tostring)] | @tsv' "$manifest")
+
+# Filters are validated up front, but an unexpected empty match (e.g. every
+# match skipped before this point cannot happen — matched counts filter hits)
+# must never look like a successful no-op sync.
+if [ "$matched" -eq 0 ]; then
+  echo "error: filters matched no repositories (repo='${filter_repo:-all}', tier='${filter_tier:-all}')" >&2
+  exit 1
+fi
+echo "=== Fleet sync complete: $matched repositorie(s) processed ==="

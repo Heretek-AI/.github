@@ -21,7 +21,8 @@ Every push to `main` that modifies `fleet-manifest.json`, `labels.json`, `skills
 2. Copies the repository's stack-matched Lefthook v2 config (`templates/lefthook/<profile>.yml` -> `lefthook.yml`) and seeds `.editorconfig` if absent.
 3. Syncs the five canonical Agent Skills (`skills/*` -> `.agents/skills/*`) with cross-harness symlinks for OpenCode v2 (`.opencode/skills`), Claude Code (`.claude/skills`), and GitHub Copilot (`.github/skills`).
 4. For workflow-enabled repos, syncs `.github/actionlint.yaml`, bootstraps `hygiene.yml` / `ocr.yml` callers if absent, rewrites `Heretek-AI/.github/.github/workflows/<name>.yml@<sha>` references to the new `Heretek-AI/.github` commit SHA, and pins third-party `uses:` tags to full 40-char commit SHAs (the org enforces `sha_pinning_required`).
-5. Opens or updates a single idempotent, DCO-signed pull request (`chore/sync-org-standards`) per repository.
+5. Opens or updates a single idempotent, DCO-signed pull request (`chore/sync-org-standards`) per repository. One repository's failure never aborts the run: each repo syncs in an isolated function and the loop continues with the rest.
+6. Repositories that track an upstream project set `sync_workflows: false` (currently `ProxmoxVE`); for them workflow sync and action pinning are skipped so upstream workflow files stay pristine, while labels, Lefthook, `.editorconfig`, and Agent Skills still sync. Upstream workflow findings there are accepted upstream risk, not org drift.
 
 ### Stack Profiles (`fleet-manifest.json` v2)
 

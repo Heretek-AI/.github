@@ -42,6 +42,10 @@ Enforced via `scripts/harden-org.sh` against `/orgs/Heretek-AI`, `/orgs/Heretek-
 
 The legacy organization configuration `250992` (CodeQL default setup enabled) is left untouched; the fleet baseline supersedes it for active public repositories.
 
+### Actions Allowlist Convergence
+
+`org-actions-allowlist.json` is the source of truth for the Actions `selected` list. `scripts/harden-org.sh` (§2) `PUT`s it to the live `selected-actions` endpoint, which replaces the live list exactly: publishers used by `docs-lint`, `secrets`, `osv-scanner-reusable`, and `release-sbom` (for example `step-security/harden-runner`, `lycheeverse/lychee-action`, `DavidAnson/markdownlint-cli2-action`, `vale-cli/vale-action`, `gitleaks/gitleaks-action`, `trufflesecurity/trufflehog`, `google/osv-scanner-action`, `anchore/sbom-action`, `sigstore/cosign-installer`) are added live, while stale entries (for example `errata-ai/vale-action`, superseded by `vale-cli/vale-action`) are removed live — never the reverse (the file is never edited to match live). After the `PUT`, `harden-org.sh` `GET`s the live list and diffs it against the file (including a `--dry-run` drift preview), and `scripts/audit_org.py` fails `--strict` on any remaining missing or unexpected pattern.
+
 ## 2. Standardized Organization Secrets, Variables & Exceptions
 
 All CI configuration is managed centrally at the organization level. Any per-repository secret or variable must be explicitly allowlisted in `fleet-manifest.json` (`secret_exceptions`) and is verified weekly by `scripts/audit_org.py`:
