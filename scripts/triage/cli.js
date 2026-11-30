@@ -305,8 +305,10 @@ async function commandCollect(flags, io) {
     maxItems,
     now: io.now,
   });
-  await fs.mkdir(path.dirname(evidenceFile), { recursive: true });
-  await fs.writeFile(evidenceFile, `${JSON.stringify(bundle, null, 2)}\n`, 'utf8');
+  // Use the hardened writer (O_NOFOLLOW | O_NONBLOCK, descriptor-checked) so a
+  // symlinked final component or a parent swapped after containment validation
+  // cannot redirect the collect output outside the intended base directory.
+  await writeJsonFile(evidenceFile, bundle);
   const bytes = Buffer.byteLength(JSON.stringify(bundle), 'utf8');
   printJson(io, { ok: true, mode, out: evidenceFile, bytes, truncated: bundle.truncated === true });
   return 0;

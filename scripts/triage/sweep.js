@@ -249,6 +249,12 @@ async function runSweep(input) {
   let demoted = 0;
 
   for (const issue of selected) {
+    // A malformed candidate (missing or non-integer number) must never abort
+    // the whole sweep via a client assertion. Skip it with a visible reason.
+    if (!issue || !Number.isInteger(issue.number) || issue.number <= 0) {
+      actions.push({ number: issue && issue.number, action: 'skipped', reason: 'invalid-issue-number' });
+      continue;
+    }
     const labels = labelNames(issue.labels);
     if (!labels.includes(REPRO_LABEL)) {
       actions.push({ number: issue.number, action: 'kept', reason: 'no needs-repro-label' });

@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { createClient, GitHubError } = require('../github');
-const { createFakeFetch } = require('./helpers/fake-fetch');
+const { createFakeFetch, jsonResponse } = require('./helpers/fake-fetch');
 
 const REPO = 'Heretek-AI/.github';
 
@@ -163,6 +163,18 @@ test('a label with a slash and space is URL-encoded on delete', async () => {
   const call = fetchImpl.calls[0];
   assert.equal(call.method, 'DELETE');
   assert.equal(call.path, '/repos/Heretek-AI/.github/issues/4/labels/needs%20triage');
+});
+
+test('jsonResponse carries no body for null-body statuses and null payloads', async () => {
+  for (const status of [204, 205, 304]) {
+    const response = jsonResponse(status, { unexpected: true });
+    assert.equal(response.status, status);
+    assert.equal(await response.text(), '', `status ${status} must not carry a body`);
+  }
+  const nullBody = jsonResponse(200, null);
+  assert.equal(await nullBody.text(), '', 'an explicit null body must not become the string null');
+  const normal = jsonResponse(200, { number: 5 });
+  assert.deepEqual(await normal.json(), { number: 5 });
 });
 
 test('the client has no close, merge or ready-for-review surface', () => {

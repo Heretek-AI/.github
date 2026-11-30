@@ -4,7 +4,16 @@
 // request and returns either a Response or {status, body}. No network.
 
 function jsonResponse(status, body) {
-  return new Response(body === undefined ? null : JSON.stringify(body), {
+  // 204/205/304 responses must not carry a body: the Fetch Response
+  // constructor throws when a body is present for these statuses. A `null`
+  // body must stay null rather than becoming the string 'null'.
+  if (status === 204 || status === 205 || status === 304 || body === undefined || body === null) {
+    return new Response(null, {
+      status,
+      headers: body === null || body === undefined ? undefined : { 'content-type': 'application/json' },
+    });
+  }
+  return new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': 'application/json' },
   });

@@ -391,9 +391,14 @@ jobs:
           persist-credentials: false
 
       - name: Check out caller repository (default branch)
+        # Explicit trusted ref: the caller's default branch, never the pull
+        # request head. This step runs only when there is no pull_request base
+        # (issue, sweep, CI and slash-command events), so no untrusted code
+        # can be checked out here.
         if: github.event.pull_request.base.sha == null
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Check out triage tooling

@@ -22,7 +22,11 @@ function issueBody(issue) {
 function belongsToRepository(issue, repository) {
   if (!issue || typeof issue !== 'object') return false;
   if (issue.pull_request) return false;
-  if (typeof issue.repository_url === 'string' && !issue.repository_url.endsWith(`/repos/${repository}`)) {
+  // Search results always carry repository_url; a candidate without one cannot
+  // be proven to belong to this repository, so it must not be adopted (a
+  // tracker-shaped issue from another repository must never be updated).
+  if (typeof issue.repository_url !== 'string') return false;
+  if (!issue.repository_url.endsWith(`/repos/${repository}`)) {
     return false;
   }
   return true;

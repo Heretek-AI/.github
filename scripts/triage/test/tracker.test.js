@@ -39,17 +39,28 @@ test('marker lookup ignores a same-titled issue without the marker', async () =>
   assert.equal(found, null);
 });
 
+test('a tracker-shaped result without repository_url is never adopted', async () => {
+  const client = createFakeClient({
+    searchResults: [{ number: 9, title: 'CI tracker: ci.yml', body: `${MARKER}\nold body` }],
+  });
+
+  const found = await findTrackerIssue({ client, workflow: 'ci.yml' });
+  assert.equal(found, null, 'ownership cannot be proven without repository_url');
+});
+
 test('an existing tracker is updated in place, never duplicated', async () => {
   const client = createFakeClient({
     issues: [{
       number: 9,
       title: 'CI tracker: ci.yml',
       body: `${MARKER}\nold body`,
+      repository_url: 'https://api.github.com/repos/own/repo',
     }],
     searchResults: [{
       number: 9,
       title: 'CI tracker: ci.yml',
       body: `${MARKER}\nold body`,
+      repository_url: 'https://api.github.com/repos/own/repo',
     }],
   });
 
@@ -101,7 +112,12 @@ test('an unchanged tracker body makes no writes', async () => {
     updatedAt: NOW.toISOString(),
   });
   const client = createFakeClient({
-    searchResults: [{ number: 9, title: 'CI tracker: ci.yml', body }],
+    searchResults: [{
+      number: 9,
+      title: 'CI tracker: ci.yml',
+      body,
+      repository_url: 'https://api.github.com/repos/own/repo',
+    }],
   });
 
   const result = await upsertTracker({
@@ -131,7 +147,12 @@ test('dry-run creates nothing and updates nothing', async () => {
   assert.equal(absent.writeCalls().length, 0);
 
   const existing = createFakeClient({
-    searchResults: [{ number: 9, title: 'CI tracker: ci.yml', body: `${MARKER}\nold` }],
+    searchResults: [{
+      number: 9,
+      title: 'CI tracker: ci.yml',
+      body: `${MARKER}\nold`,
+      repository_url: 'https://api.github.com/repos/own/repo',
+    }],
   });
   const existingResult = await upsertTracker({
     client: existing,
@@ -161,6 +182,7 @@ test('tracker scan is newest-first and finds a recent tracker past 100 older iss
     body: `${MARKER}\nold body`,
     created_at: '2026-11-20T00:00:00Z',
     updated_at: '2026-11-28T00:00:00Z',
+    repository_url: 'https://api.github.com/repos/own/repo',
   });
 
   const client = createFakeClient({ issues, searchResults: [] });

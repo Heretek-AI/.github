@@ -29,9 +29,16 @@ function normalizeUser(user) {
       ...(typeof user.type === 'string' ? { type: user.type } : {}),
     };
   }
-  // GitHub responses always carry an author. Tests model the normal case: the
-  // repository's own automation created the issue/comment.
-  return { login: 'triage-bot', type: 'Bot' };
+  if (user === undefined) {
+    // GitHub responses always carry an author. Fixtures that omit the author
+    // model the normal case: the repository's own automation created the
+    // issue/comment. Tests for unknown/deleted/unexpected authors must pass an
+    // explicit user object instead of relying on this default.
+    return { login: 'triage-bot', type: 'Bot' };
+  }
+  // An explicitly malformed author (null, a non-object, or a missing login)
+  // must never be silently upgraded to a trusted bot identity.
+  return { login: 'ghost', type: 'User' };
 }
 
 function normalizeIssue(issue) {
@@ -75,12 +82,30 @@ function createFakeClient(options) {
   for (const issue of opts.issues || []) issues.set(issue.number, normalizeIssue(issue));
 
   const comments = new Map();
+  // Comment IDs must be globally unique: per-issue `index + 1` defaults create
+  // duplicate IDs across issues, so findComment can return the wrong issue's
+  // comment. Derive defaults from one monotonic counter seeded past every
+  // explicitly seeded ID.
+  let nextCommentId = 0;
+  for (const list of Object.values(opts.comments || {})) {
+    for (const comment of list) {
+      if (Number.isInteger(comment.id) && comment.id > nextCommentId) nextCommentId = comment.id;
+    }
+  }
+  if (nextCommentId < 9000) nextCommentId = 9000;
   for (const [number, list] of Object.entries(opts.comments || {})) {
-    comments.set(Number(number), list.map((comment, index) => ({
-      id: comment.id || index + 1,
-      body: comment.body,
-      user: normalizeUser(comment.user),
-    })));
+    comments.set(Number(number), list.map((comment) => {
+      let id = comment.id;
+      if (!Number.isInteger(id)) {
+        nextCommentId += 1;
+        id = nextCommentId;
+      }
+      return {
+        id,
+        body: comment.body,
+        user: normalizeUser(comment.user),
+      };
+    }));
   }
 
   const timelines = new Map();
@@ -95,8 +120,11 @@ function createFakeClient(options) {
 
   const calls = [];
   const forbiddenCalls = [];
-  let nextCommentId = 9000;
+  // Generated issue numbers must not collide with seeded fixtures.
   let nextIssueNumber = opts.nextIssueNumber || 7001;
+  for (const number of issues.keys()) {
+    if (Number.isInteger(number) && number >= nextIssueNumber) nextIssueNumber = number + 1;
+  }
 
   // Faithful stand-in for the real client's `paginate`: per_page/page/max and
   // maxPages are honoured, so a caller that asks for the wrong window sees the
@@ -229,13 +257,16 @@ function createFakeClient(options) {
       return cloneIssue(issue);
     },
     async listIssues(listOptions) {
-      record('listIssues', [listOptions]);
       const options = listOptions || {};
+      // Like the real REST endpoint (and github.js:listIssues), the default
+      // state filter is `open`: a caller that omits `state` must not see
+      // closed issues it would never receive in production.
+      const effectiveState = options.state === undefined ? 'open' : options.state;
       // `labels` mirrors the REST filter: a comma-separated string (or an
       // array) whose names must all be present.
       const wanted = normalizeLabelFilter(options.labels);
       const list = [...issues.values()]
-        .filter((issue) => !options.state || issue.state === options.state)
+        .filter((issue) => !effectiveState || issue.state === effectiveState)
         .filter((issue) => wanted === null || wanted.every((name) => issue.labels.some((label) => label.name === name)))
         .map(cloneIssue);
       const sortKey = options.sort === 'updated' ? 'updated_at' : 'created_at';
@@ -248,13 +279,16 @@ function createFakeClient(options) {
       // Page through the fixture like the REST client does: `max` is the total
       // row cap, `perPage`/`page`/`maxPages`/`stopWhen` drive the walk. A caller
       // that asks for only an oldest-first prefix sees the same truncation the
-      // real endpoint would return.
+      // real endpoint would return. Record one entry per fetched page so page
+      // budget regressions are observable, like the other paginated methods.
       return paginateFixture(list, {
         max: Number.isInteger(options.max) ? options.max : undefined,
         perPage: options.perPage,
         maxPages: options.maxPages,
         page: options.page,
         stopWhen: options.stopWhen,
+      }, (page) => {
+        record('listIssues', [{ ...(listOptions || {}), page }]);
       });
     },
     async getIssueTimeline(number, timelineOptions) {
@@ -268,7 +302,13 @@ function createFakeClient(options) {
     },
     async searchIssues(query, searchOptions) {
       record('searchIssues', [query, searchOptions]);
-      return searchList(query, searchOptions).map((issue) => cloneIssue(normalizeIssue(issue)));
+      const results = searchList(query, searchOptions).map((issue) => cloneIssue(normalizeIssue(issue)));
+      // Honour the caller's result budget like the real client: `max`
+      // (default) caps total rows and `perPage` caps the single fetched page.
+      const opts = searchOptions || {};
+      const perPage = Number.isInteger(opts.perPage) && opts.perPage > 0 ? Math.min(opts.perPage, 100) : 50;
+      const max = Number.isInteger(opts.max) && opts.max > 0 ? opts.max : perPage;
+      return results.slice(0, Math.min(max, perPage));
     },
     async getWorkflowRun(runId) {
       record('getWorkflowRun', [runId]);
@@ -276,11 +316,11 @@ function createFakeClient(options) {
       if (!run) throw new Error(`fake: run ${runId} not found`);
       return run;
     },
-    async listRunJobs(runId) {
-      record('listRunJobs', [runId]);
+    async listRunJobs(runId, jobOptions) {
+      record('listRunJobs', [runId, jobOptions]);
       const jobs = runJobs.get(Number(runId));
       if (!jobs) throw new Error(`fake: jobs for run ${runId} not found`);
-      return jobs;
+      return paginateFixture(jobs, jobOptions).map((job) => ({ ...job }));
     },
     async getPull(number) {
       record('getPull', [number]);
@@ -288,9 +328,9 @@ function createFakeClient(options) {
       if (!pull) throw new Error(`fake: pull ${number} not found`);
       return pull;
     },
-    async listPullFiles(number) {
-      record('listPullFiles', [number]);
-      return (pullFiles.get(Number(number)) || []).map((file) => ({ ...file }));
+    async listPullFiles(number, fileOptions) {
+      record('listPullFiles', [number, fileOptions]);
+      return paginateFixture(pullFiles.get(Number(number)) || [], fileOptions).map((file) => ({ ...file }));
     },
   };
 

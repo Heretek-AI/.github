@@ -320,6 +320,19 @@ test('sweep never uses issue creation age when the timeline and updated_at are u
   assert.equal(client.labelNames(1).includes('needs triage'), false);
 });
 
+test('sweep skips malformed issue numbers instead of aborting', async () => {
+  const client = createFakeClient({
+    issues: [{ title: 'malformed candidate', labels: ['needs repro'], state: 'open' }],
+  });
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW });
+
+  assert.equal(result.demoted, 0, 'a malformed candidate must not abort the sweep');
+  assert.equal(result.actions[0].action, 'skipped');
+  assert.equal(result.actions[0].reason, 'invalid-issue-number');
+  assert.equal(client.writeCalls().length, 0);
+});
+
 test('a needs-repro label event past the first timeline page is still found', async () => {
   const events = [];
   for (let index = 0; index < 120; index += 1) {
