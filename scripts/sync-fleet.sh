@@ -208,16 +208,53 @@ allowlist_allows() {
   return 1
 }
 
-# True when a workflow file still contains unpinned third-party refs. Mirrors
-# pin_workflow_actions() skips (40-hex pins, local/composite/container
-# targets, Heretek-AI/.github reusable refs), so the pin-failure restore below
-# selects exactly the files pinning could not converge.
-_wf_has_unpinned_refs() {
-  grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' "$1" 2>/dev/null | tr -d "\"'" |
+# Pass workflow `uses:` lines on stdin; exit 0 if any is an unpinned
+# third-party ref. Mirrors pin_workflow_actions() skips (40-hex pins,
+# local/composite/container targets, Heretek-AI/.github reusable refs), so
+# the pin-failure restore below selects exactly the refs pinning could not
+# converge. The Heretek-AI/.github exclusion is anchored to the `uses:`
+# target (same skip semantics as the pinner): a mere mention in a comment
+# never suppresses detection.
+_wf_unpinned_refs() {
+  tr -d "\"'" |
     grep -vE '@[0-9a-f]{40}([[:space:]#]|$)' |
     grep -vE 'uses:[[:space:]]*(\./|\$/|docker://)' |
-    grep -vE 'Heretek-AI/\.github' |
-    grep -qE '@'
+    grep -vE 'uses:[[:space:]]*Heretek-AI/\.github(/|@)' |
+    grep -qE '^[[:space:]]*(-[[:space:]]+)?uses:[^#]*@'
+}
+
+# True when a workflow file still contains unpinned third-party refs.
+_wf_has_unpinned_refs() {
+  grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' "$1" 2>/dev/null | _wf_unpinned_refs
+}
+
+# Restore only still-unpinned lines of a workflow file from its pre-pin
+# snapshot twin. Both files have identical line counts — pinning and the sed
+# bumps are strictly line-preserving (one output line per input line) — so
+# snapshot line N always corresponds to worktree line N, and
+# successfully-pinned lines in the same file are kept.
+_wf_restore_from_snapshot() {
+  local _dst="$1" _src="$2" _merged="" _n=0 _line
+  _merged="$(mktemp "${TMPDIR:-/tmp}/wf-merge-XXXXXX")" || return 1
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _n=$((_n + 1))
+    if printf '%s\n' "$_line" | _wf_unpinned_refs; then
+      sed -n "${_n}p" "$_src" >>"$_merged" || {
+        rm -f "$_merged"
+        return 1
+      }
+    else
+      printf '%s\n' "$_line" >>"$_merged" || {
+        rm -f "$_merged"
+        return 1
+      }
+    fi
+  done <"$_dst"
+  cat "$_merged" >"$_dst" || {
+    rm -f "$_merged"
+    return 1
+  }
+  rm -f "$_merged"
 }
 
 # Pin third-party `uses:` refs to full-length commit SHAs (org policy:
@@ -615,24 +652,23 @@ sync_one_repo() {
     # Pin third-party action/workflow refs to full commit SHAs (the org
     # enforces sha_pinning_required: true; tag refs fail workflow startup).
     if ! pinned_count="$(pin_workflow_actions "$clone_dir")"; then
-      echo "::error::$full_repo has unpinned action refs; restoring affected workflow files to their pre-pin state and proceeding with safe files only." >&2
-      # Restore only workflow files that still contain unpinned
-      # third-party refs, so one disallowed action cannot discard caller
-      # refreshes and reusable-workflow SHA bumps in unrelated files.
-      # Each file is restored from the pre-pin snapshot (or removed when
-      # the snapshot lacks it, i.e. it was bootstrapped by this run),
-      # which is exact for tracked and untracked files alike.
+      echo "::error::$full_repo has unpinned action refs; restoring affected workflow lines to their pre-pin state and proceeding with safe files only." >&2
+      # Restore only the still-unpinned lines from the pre-pin snapshot,
+      # so one disallowed action cannot discard caller refreshes and
+      # reusable-workflow SHA bumps — even within the same file. Files
+      # the snapshot lacks were bootstrapped by this run: an unpinned
+      # ref there means the template itself ships an unpinnable ref, so
+      # fail the repository loudly instead of shipping it.
       if [ -f "$clone_dir/.github/actionlint.yaml" ] && _wf_has_unpinned_refs "$clone_dir/.github/actionlint.yaml"; then
         if [ "$_snap_actionlint" = true ]; then
-          cp "$_wf_snapshot/actionlint.yaml" "$clone_dir/.github/actionlint.yaml" || {
+          _wf_restore_from_snapshot "$clone_dir/.github/actionlint.yaml" "$_wf_snapshot/actionlint.yaml" || {
             rm -rf "$_wf_snapshot"
             return 1
           }
         else
-          rm -f "$clone_dir/.github/actionlint.yaml" || {
-            rm -rf "$_wf_snapshot"
-            return 1
-          }
+          echo "::error::$full_repo bootstrapped actionlint.yaml with unpinned refs (template placeholders unresolved); refusing to ship it — fix the template pin first." >&2
+          rm -rf "$_wf_snapshot"
+          return 1
         fi
       fi
       for _wf in "$clone_dir"/.github/workflows/*.yml "$clone_dir"/.github/workflows/*.yaml; do
@@ -640,15 +676,14 @@ sync_one_repo() {
         if _wf_has_unpinned_refs "$_wf"; then
           _snap_file="$_wf_snapshot/workflows/$(basename "$_wf")"
           if [ -f "$_snap_file" ]; then
-            cp "$_snap_file" "$_wf" || {
+            _wf_restore_from_snapshot "$_wf" "$_snap_file" || {
               rm -rf "$_wf_snapshot"
               return 1
             }
           else
-            rm -f "$_wf" || {
-              rm -rf "$_wf_snapshot"
-              return 1
-            }
+            echo "::error::$full_repo bootstrapped $(basename "$_wf") with unpinned refs (template placeholders unresolved); refusing to ship it — fix the template pin first." >&2
+            rm -rf "$_wf_snapshot"
+            return 1
           fi
         fi
       done
@@ -656,7 +691,7 @@ sync_one_repo() {
       rm -rf "$_wf_snapshot"
       unset _wf_snapshot _snap_actionlint
       pinned_count=0
-      pin_note="- Action pinning FAILED (unpinned refs remain): affected workflow files are restored to their pre-pin state; only safe files (Lefthook, skills, dotfiles) plus successfully-pinned workflows sync."
+      pin_note="- Action pinning FAILED (unpinned refs remain): affected workflow lines are restored to their pre-pin state; only safe files (Lefthook, skills, dotfiles) plus successfully-pinned refs sync."
     fi
     if [ -n "${_wf_snapshot:-}" ]; then
       rm -rf "$_wf_snapshot" || true
