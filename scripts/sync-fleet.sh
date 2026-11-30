@@ -636,6 +636,24 @@ sync_one_repo() {
       fi
     done
 
+    # Propagate the zizmor dangerous-triggers suppression to org-managed ocr
+    # callers predating the template marker. The issue_comment trigger is
+    # gated six ways (member-only + command prefix + job `if` + reusable
+    # re-checks), so the finding is a documented false positive — but without
+    # the marker the fleet-wide audit job fails on otherwise-clean repos.
+    # Only bare `issue_comment:` lines gain the comment; custom comments and
+    # custom non-caller files are never touched.
+    _ocr_caller="$clone_dir/.github/workflows/ocr.yml"
+    if grep -qF "Heretek-AI/.github/.github/workflows/ocr-review.yml" "$_ocr_caller" 2>/dev/null &&
+      grep -qE '^[[:space:]]*issue_comment:[[:space:]]*$' "$_ocr_caller" &&
+      ! grep -q 'zizmor: ignore\[dangerous-triggers\]' "$_ocr_caller"; then
+      # Single quotes intentional: the sed backreference and regex anchors must stay literal.
+      # shellcheck disable=SC2016
+      sed -i -E 's|^([[:space:]]*issue_comment:[[:space:]]*)$|\1 # zizmor: ignore[dangerous-triggers] manual opt-in trigger; execution gated on MEMBER/OWNER/COLLABORATOR association plus an explicit /open-code-review command prefix (job `if` below, re-checked in ocr-review.yml), least-privilege permissions, no PR-code execution.|' "$_ocr_caller" || return 1
+      echo "$repo_name: added zizmor dangerous-triggers suppression to .github/workflows/ocr.yml"
+    fi
+    unset _ocr_caller
+
     # Rewrite Heretek-AI/.github/.github/workflows/<wf>.yml@<40-hex> to @$source_sha # main
     # and keep matching tooling_ref: <40-hex> in sync (triage caller pin).
     for wf in "$clone_dir"/.github/workflows/*.{yml,yaml}; do
