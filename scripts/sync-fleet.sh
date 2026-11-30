@@ -88,6 +88,17 @@ if ! _allowlist_github_owned="$(jq -r '.github_owned_allowed // false' "$root/or
   echo "error: could not load org-actions-allowlist.json patterns; refusing to pin" >&2
   exit 2
 fi
+# Validate allowlist entry shape up front: every entry must be an
+# `owner/repo@*` pin-pattern or an `owner/*` repo-path glob. Anything else
+# (multiple `@`, stray whitespace) would parse ambiguously against the
+# `owner/repo@ref` grammar enforced below, so fail closed here.
+for _allowlist_entry in "${_allowlist_patterns[@]}"; do
+  if [[ ! "$_allowlist_entry" =~ ^[^@[:space:]]+(@\*|/\*)$ ]]; then
+    echo "error: malformed patterns_allowed entry '$_allowlist_entry' (expected 'owner/repo@*' or 'owner/*'); refusing to pin" >&2
+    exit 2
+  fi
+done
+unset _allowlist_entry
 
 # Commit as the token owner. Rulesets may enable
 # require_extra_approval_for_unattributed_changes; a synthetic bot identity
@@ -110,12 +121,28 @@ fi
 work_tmp="$(mktemp -d -t heretek-fleet-sync-XXXXXX)"
 trap 'rm -rf "$work_tmp"' EXIT
 
-# Shared SHA cache + allowlist data across ALL repositories in this run.
-# Declared globally (never per-repo) so a `uses:` ref resolved for the first
-# repository is reused for every later one: no per-repo re-resolution storm.
-# Associative arrays stay empty until pin_workflow_actions() fills them.
-declare -A _pin_sha_cache=()
-declare -A _pin_warned=()
+# Shared SHA cache across ALL repositories in this run. pin_workflow_actions
+# runs inside a command substitution (a subshell per repository), so in-memory
+# associative arrays cannot propagate between repositories; the cache therefore
+# lives in a per-run TSV file under $work_tmp. Only successful resolutions are
+# cached: failures are retried in every repository (bounded 3 attempts each),
+# so a transient DNS/network failure in one repository never poisons later
+# ones. Branch refs resolve fresh on every run (minutes-long window), so a
+# moved branch can never serve a stale SHA beyond the current run.
+_pin_cache_file="$work_tmp/pin-sha-cache.tsv"
+: >"$_pin_cache_file" || {
+  echo "error: cannot create pin SHA cache; refusing to pin" >&2
+  exit 2
+}
+# Look up a cached SHA for a `owner@ref` key (prints the SHA, exit 1 on miss).
+_pin_cache_get() {
+  awk -F'\t' -v k="$1" '$1 == k { print $2; exit }' "$_pin_cache_file"
+}
+# Record a successful resolution (key has no tabs/newlines: owner and ref come
+# from the constrained `uses:` regex above).
+_pin_cache_put() {
+  printf '%s\t%s\n' "$1" "$2" >>"$_pin_cache_file"
+}
 # _allowlist_patterns / _allowlist_github_owned are loaded ONCE above (the
 # single source of truth). They must NOT be re-initialised here: a second
 # `_allowlist_patterns=()` wipe would make allowlist_allows() deny every
@@ -142,13 +169,30 @@ allowlist_allows() {
   local owner_repo="$1"
   local owner="${owner_repo%%/*}"
   local pat base
+  # The github-owned class mirrors `github_owned_allowed` in the canonical
+  # file (which harden-org.sh PUTs verbatim to the API allowlist): it is org
+  # policy, not an exemption invented here. The first class-based allowance
+  # per repository is logged so reviewers can see which refs rode the class
+  # rather than an explicit pattern.
   if [ "$_allowlist_github_owned" = "true" ]; then
     case "$owner" in
-      actions | github) return 0 ;;
+      actions | github)
+        if [ "${_class_allowance_noticed:-false}" != true ]; then
+          echo "::notice::Allowing $owner_repo via the github_owned_allowed class from org-actions-allowlist.json (not an explicit pattern)." >&2
+          _class_allowance_noticed=true
+        fi
+        return 0
+        ;;
     esac
   fi
   for pat in ${_allowlist_patterns[@]+"${_allowlist_patterns[@]}"}; do
-    base="${pat%@*}"
+    # Strip only a trailing literal `@*` suffix: entries are validated at
+    # load to `owner/repo@*` or `owner/*` form, so no other `@` handling
+    # (first-@, last-@) is ever ambiguous here.
+    base="$pat"
+    if [[ "$pat" == *'@*' ]]; then
+      base="${pat%'@*'}"
+    fi
     # Intentional glob match against allowlist patterns (may contain `*`).
     # shellcheck disable=SC2053
     if [[ "$owner_repo" == $base ]]; then
@@ -164,13 +208,27 @@ allowlist_allows() {
   return 1
 }
 
+# True when a workflow file still contains unpinned third-party refs. Mirrors
+# pin_workflow_actions() skips (40-hex pins, local/composite/container
+# targets, Heretek-AI/.github reusable refs), so the pin-failure restore below
+# selects exactly the files pinning could not converge.
+_wf_has_unpinned_refs() {
+  grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' "$1" 2>/dev/null | tr -d "\"'" |
+    grep -vE '@[0-9a-f]{40}([[:space:]#]|$)' |
+    grep -vE 'uses:[[:space:]]*(\./|\$/|docker://)' |
+    grep -vE 'Heretek-AI/\.github' |
+    grep -qE '@'
+}
+
 # Pin third-party `uses:` refs to full-length commit SHAs (org policy:
 # sha_pinning_required). Rewrites every workflow file in the clone and prints
 # the number of refs pinned to stdout; unresolved refs warn on stderr.
 pin_workflow_actions() {
   local clone_dir="$1"
   local wf line re prefix owner_repo path ref suffix quote key sha out tmp pinned unpinned attempt _ls_err
-  # NOTE: _pin_sha_cache / _pin_warned are intentionally global (see above).
+  # NOTE: the SHA cache is file-backed ($_pin_cache_file) because this
+  # function runs inside a command substitution, where in-memory variables
+  # cannot propagate back to later repositories.
 
   re="^([[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/[^@[:space:]\"']+)?@([^[:space:]\"'#]+)([\"']?[[:space:]]*(#.*)?)\$"
 
@@ -216,7 +274,11 @@ pin_workflow_actions() {
         unpinned=$((unpinned + 1))
         continue
       fi
-      if [ -z "${_pin_sha_cache[$key]:-}" ] && [ -z "${_pin_warned[$key]:-}" ]; then
+      # File-backed shared cache (see _pin_cache_get): only successes are
+      # cached, so a transient failure is retried fresh below instead of
+      # poisoning later repositories.
+      sha="$(_pin_cache_get "$key")"
+      if [ -z "$sha" ]; then
         sha=""
         out=""
         # Bounded retry with linear backoff (2s, 4s): transient
@@ -254,14 +316,12 @@ pin_workflow_actions() {
           fi
         fi
         if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-          _pin_sha_cache["$key"]="$sha"
+          _pin_cache_put "$key" "$sha"
         else
-          _pin_warned["$key"]=1
           echo "::error::Could not resolve $owner_repo@$ref after 3 attempts; leaving unpinned" >&2
         fi
       fi
 
-      sha="${_pin_sha_cache[$key]:-}"
       if [ -z "$sha" ]; then
         printf '%s\n' "$line" >>"$tmp"
         unpinned=$((unpinned + 1))
@@ -364,14 +424,15 @@ sync_one_repo() {
   cp "$root/$lefthook_tpl" "$clone_dir/lefthook.yml" || return 1
 
   # 4. Seed .editorconfig (marker-gated: seed missing, refresh managed,
-  # keep custom). The legacy "Standardized EditorConfig" header counts as
-  # managed so previously seeded copies still refresh.
+  # keep custom). A file counts as managed only when it carries the exact
+  # fleet-sync header line (current or legacy form); a merely similar
+  # comment in a custom file must never trigger an overwrite.
   sync_editorconfig="$(jq -r --arg p "$profile" '.profiles[$p].sync_editorconfig // false' "$manifest")" || return 1
   if [ "$sync_editorconfig" = "true" ]; then
     if [ ! -f "$clone_dir/.editorconfig" ]; then
       cp "$root/templates/configs/.editorconfig" "$clone_dir/.editorconfig" || return 1
       echo "$repo_name: seeded .editorconfig from templates/configs/.editorconfig"
-    elif grep -qF "$fleet_marker" "$clone_dir/.editorconfig" || grep -qF "Standardized EditorConfig" "$clone_dir/.editorconfig"; then
+    elif grep -qxF '# Managed by Heretek-AI/.github fleet-sync — Standardized EditorConfig' "$clone_dir/.editorconfig" || grep -qxF '# Standardized EditorConfig — Managed by Heretek-AI/.github' "$clone_dir/.editorconfig"; then
       cp "$root/templates/configs/.editorconfig" "$clone_dir/.editorconfig" || return 1
       echo "$repo_name: refreshed fleet-managed .editorconfig"
     else
@@ -475,14 +536,14 @@ sync_one_repo() {
   done
 
   # Repositories commonly ignore .agents/ (local agent state). Fleet skills are
-  # tracked source, so add a later negation when an ignore rule for the
-  # directory is present. The negation itself is the idempotency gate: once
-  # `!.agents/` is recorded, repeated runs append nothing, so re-syncs of an
-  # already-synced repository are zero-diff. The ignore matcher accepts the
-  # `.agents/`, `/.agents/`, and `.agents` spellings.
+  # tracked source, so ensure the synced skills are not effectively ignored.
+  # git check-ignore evaluates the ignore stack in order, so appending the
+  # negation last always flips the effective status to unignored — which also
+  # makes re-syncs zero-diff (an unignored tree is never appended to again).
+  # Order-based matcher bugs (a later re-ignore, a negation shadowed by a
+  # later rule) cannot occur: the effective status is what is tested.
   if [ -f "$clone_dir/.gitignore" ] &&
-    grep -qE '^[[:space:]]*/?\.agents/?[[:space:]]*$' "$clone_dir/.gitignore" &&
-    ! grep -qE '^[[:space:]]*!/?\.agents/?[[:space:]]*$' "$clone_dir/.gitignore"; then
+    git -C "$clone_dir" check-ignore -q '.agents/skills' 2>/dev/null; then
     printf '\n# Fleet-managed Agent Skills are tracked\n!.agents/\n' >>"$clone_dir/.gitignore" || return 1
   fi
 
@@ -529,32 +590,77 @@ sync_one_repo() {
         "$wf" || return 1
     done
 
+    # Snapshot the pre-pin workflow tree so a pin failure restores exactly
+    # the pre-pin state per file — tracked or untracked. Plain checkout
+    # ignores untracked bootstrapped callers while clean would delete
+    # them; the snapshot covers both.
+    _wf_snapshot="$(mktemp -d "${TMPDIR:-/tmp}/wf-snapshot-XXXXXX")" || return 1
+    mkdir -p "$_wf_snapshot/workflows" || {
+      rm -rf "$_wf_snapshot"
+      return 1
+    }
+    cp -R "$clone_dir"/.github/workflows/. "$_wf_snapshot/workflows/" 2>/dev/null || {
+      rm -rf "$_wf_snapshot"
+      return 1
+    }
+    _snap_actionlint=false
+    if [ -f "$clone_dir/.github/actionlint.yaml" ]; then
+      cp "$clone_dir/.github/actionlint.yaml" "$_wf_snapshot/actionlint.yaml" || {
+        rm -rf "$_wf_snapshot"
+        return 1
+      }
+      _snap_actionlint=true
+    fi
+
     # Pin third-party action/workflow refs to full commit SHAs (the org
     # enforces sha_pinning_required: true; tag refs fail workflow startup).
     if ! pinned_count="$(pin_workflow_actions "$clone_dir")"; then
-      echo "::error::$full_repo has unpinned action refs; restoring affected workflow files and proceeding with safe files only." >&2
+      echo "::error::$full_repo has unpinned action refs; restoring affected workflow files to their pre-pin state and proceeding with safe files only." >&2
       # Restore only workflow files that still contain unpinned
       # third-party refs, so one disallowed action cannot discard caller
       # refreshes and reusable-workflow SHA bumps in unrelated files.
-      # The filter mirrors pin_workflow_actions() skips: 40-hex pins,
-      # local/composite/container targets, and Heretek-AI/.github
-      # reusable refs (always SHA-pinned by the sed loop above) never
-      # count as unpinned.
+      # Each file is restored from the pre-pin snapshot (or removed when
+      # the snapshot lacks it, i.e. it was bootstrapped by this run),
+      # which is exact for tracked and untracked files alike.
+      if [ -f "$clone_dir/.github/actionlint.yaml" ] && _wf_has_unpinned_refs "$clone_dir/.github/actionlint.yaml"; then
+        if [ "$_snap_actionlint" = true ]; then
+          cp "$_wf_snapshot/actionlint.yaml" "$clone_dir/.github/actionlint.yaml" || {
+            rm -rf "$_wf_snapshot"
+            return 1
+          }
+        else
+          rm -f "$clone_dir/.github/actionlint.yaml" || {
+            rm -rf "$_wf_snapshot"
+            return 1
+          }
+        fi
+      fi
       for _wf in "$clone_dir"/.github/workflows/*.yml "$clone_dir"/.github/workflows/*.yaml; do
         [ -f "$_wf" ] || continue
-        if grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' "$_wf" 2>/dev/null | tr -d "\"'" |
-          grep -vE '@[0-9a-f]{40}([[:space:]#]|$)' |
-          grep -vE 'uses:[[:space:]]*(\./|\$/|docker://)' |
-          grep -vE 'Heretek-AI/\.github' |
-          grep -qE '@'; then
-          _rel="${_wf#"$clone_dir"/}"
-          git -C "$clone_dir" checkout -- "$_rel" 2>/dev/null || true
-          git -C "$clone_dir" clean -f -q -- "$_rel" 2>/dev/null || true
+        if _wf_has_unpinned_refs "$_wf"; then
+          _snap_file="$_wf_snapshot/workflows/$(basename "$_wf")"
+          if [ -f "$_snap_file" ]; then
+            cp "$_snap_file" "$_wf" || {
+              rm -rf "$_wf_snapshot"
+              return 1
+            }
+          else
+            rm -f "$_wf" || {
+              rm -rf "$_wf_snapshot"
+              return 1
+            }
+          fi
         fi
       done
-      unset _wf _rel
+      unset _wf _snap_file
+      rm -rf "$_wf_snapshot"
+      unset _wf_snapshot _snap_actionlint
       pinned_count=0
-      pin_note="- Action pinning FAILED (unpinned refs remain): affected workflow files are untouched in this PR; only safe files (Lefthook, skills, dotfiles) plus successfully-pinned workflows sync."
+      pin_note="- Action pinning FAILED (unpinned refs remain): affected workflow files are restored to their pre-pin state; only safe files (Lefthook, skills, dotfiles) plus successfully-pinned workflows sync."
+    fi
+    if [ -n "${_wf_snapshot:-}" ]; then
+      rm -rf "$_wf_snapshot" || true
+      unset _wf_snapshot _snap_actionlint
     fi
     if [ "$pinned_count" -gt 0 ]; then
       echo "$repo_name: pinned $pinned_count action ref(s)"
@@ -650,6 +756,7 @@ EOF
 }
 
 matched=0
+failed=0
 while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; do
   if [ -n "$filter_repo" ] && [ "$repo_name" != "$filter_repo" ]; then
     continue
@@ -663,6 +770,7 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
   # loop always continues with the remaining repositories.
   if ! sync_one_repo "$repo_name" "$tier" "$profile" "$actions_enabled" "$sync_workflows"; then
     echo "::warning::$org/$repo_name sync failed; continuing with remaining repositories."
+    failed=$((failed + 1))
   fi
 done < <(jq -r '.repositories[] | [.name, (.tier | tostring), .profile, (.actions_enabled | tostring), ((if has("sync_workflows") then .sync_workflows else true end) | tostring)] | @tsv' "$manifest")
 
@@ -674,3 +782,7 @@ if [ "$matched" -eq 0 ]; then
   exit 1
 fi
 echo "=== Fleet sync complete: $matched repositorie(s) processed ==="
+if [ "$failed" -gt 0 ]; then
+  echo "::error::Fleet sync completed with $failed failed repositorie(s); inspect the warnings above." >&2
+  exit 1
+fi

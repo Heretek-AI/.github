@@ -96,8 +96,11 @@ if [ "$dry_run" = true ]; then
   echo "[dry-run] Would set enabled_repositories=all, allowed_actions=selected, sha_pinning_required=true"
   echo "[dry-run] Would apply $(jq '.patterns_allowed | length' "$allowlist") patterns from org-actions-allowlist.json"
   if live_allowlist="$(gh api "/orgs/$org/actions/permissions/selected-actions" 2>/dev/null)"; then
+    # Verification only: a malformed live payload must degrade to a warning,
+    # never abort the hardening run (sections below still apply).
     jq -n --argjson want "$allowlist_payload" --argjson got "$live_allowlist" \
-      '{dry_run_allowlist_drift: {missing_from_live: ($want.patterns_allowed - $got.patterns_allowed), unexpected_in_live: ($got.patterns_allowed - $want.patterns_allowed)}}'
+      '{dry_run_allowlist_drift: {missing_from_live: ($want.patterns_allowed - $got.patterns_allowed), unexpected_in_live: ($got.patterns_allowed - $want.patterns_allowed)}}' ||
+      echo "::warning::Could not parse live selected-actions for dry-run drift preview."
   else
     echo "[dry-run] Could not read live selected-actions (offline or no auth); drift preview skipped."
   fi
@@ -110,21 +113,26 @@ else
     -H "Accept: application/vnd.github+json" \
     --input - <<<"$allowlist_payload"
   echo "Enabled allowed_actions=selected, sha_pinning_required=true, and synced org-actions-allowlist.json."
+  # Post-sync verification only: every jq step degrades to a warning so a
+  # malformed live payload can never abort the run after settings were
+  # applied (sections 3+ must still execute).
   if live_allowlist="$(gh api "/orgs/$org/actions/permissions/selected-actions" 2>/dev/null)"; then
-    want_canonical="$(jq -c -S '{github_owned_allowed, verified_allowed, patterns_allowed: (.patterns_allowed | sort)}' "$allowlist")"
-    got_canonical="$(jq -c -S '{github_owned_allowed, verified_allowed, patterns_allowed: (.patterns_allowed | sort)}' <<<"$live_allowlist")"
-    if [ "$want_canonical" = "$got_canonical" ]; then
-      echo "Verified live Actions allowlist matches org-actions-allowlist.json ($(jq '.patterns_allowed | length' "$allowlist") patterns)."
+    if want_canonical="$(jq -c -S '{github_owned_allowed, verified_allowed, patterns_allowed: (.patterns_allowed | sort)}' "$allowlist")" &&
+      got_canonical="$(jq -c -S '{github_owned_allowed, verified_allowed, patterns_allowed: (.patterns_allowed | sort)}' <<<"$live_allowlist")"; then
+      if [ "$want_canonical" = "$got_canonical" ]; then
+        echo "Verified live Actions allowlist matches org-actions-allowlist.json ($(jq '.patterns_allowed | length' "$allowlist") patterns)."
+      else
+        echo "::warning::Live Actions allowlist still differs from org-actions-allowlist.json after sync:"
+        jq -n --argjson want "$want_canonical" --argjson got "$got_canonical" \
+          '{missing_from_live: ($want.patterns_allowed - $got.patterns_allowed), unexpected_in_live: ($got.patterns_allowed - $want.patterns_allowed)}' ||
+          echo "::warning::Could not render allowlist drift details."
+      fi
+      if jq -e '.patterns_allowed | index("errata-ai/vale-action@*")' <<<"$live_allowlist" >/dev/null 2>&1; then
+        echo "::warning::Stale pattern errata-ai/vale-action@* still present live; it was superseded by vale-cli/vale-action."
+      fi
     else
-      echo "::warning::Live Actions allowlist still differs from org-actions-allowlist.json after sync:"
-      jq -n --argjson want "$want_canonical" --argjson got "$got_canonical" \
-        '{missing_from_live: ($want.patterns_allowed - $got.patterns_allowed), unexpected_in_live: ($got.patterns_allowed - $want.patterns_allowed)}'
+      echo "::warning::Could not parse allowlist payloads for post-sync verification; convergence unverified (see audit_org.py drift check)."
     fi
-    if jq -e '.patterns_allowed | index("errata-ai/vale-action@*")' <<<"$live_allowlist" >/dev/null; then
-      echo "::warning::Stale pattern errata-ai/vale-action@* still present live; it was superseded by vale-cli/vale-action."
-    fi
-  else
-    echo "::notice::Could not read back live selected-actions; convergence unverified (re-run with auth, or see audit_org.py drift check)."
   fi
 fi
 

@@ -18,7 +18,7 @@ permissions:
 # Org-wide mutation: serialize manual dispatches so a dry-run preview and a
 # live apply (or two rapid clicks) cannot interleave API PATCH calls.
 concurrency:
-  group: sync-repo-settings
+  group: sync-repo-settings-${{ inputs.repo || 'all' }}
   cancel-in-progress: false
 
 jobs:
@@ -31,10 +31,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check for ORG_SYNC_TOKEN
+        id: check-token
+        env:
+          SYNC_TOKEN: ${{ secrets.ORG_SYNC_TOKEN }}
+        run: |
+          if [ -z "$SYNC_TOKEN" ]; then
+            echo "::notice::ORG_SYNC_TOKEN organization secret is not set; running in dry-run mode (GITHUB_TOKEN cannot PATCH repo settings)."
+            echo "dry_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dry_run=${{ inputs.dry_run || 'false' }}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Sync repository security and hygiene settings
         env:
           GH_TOKEN: ${{ secrets.ORG_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN: ${{ steps.check-token.outputs.dry_run }}
           TARGET_REPO: ${{ inputs.repo }}
         run: |
           set -euo pipefail
