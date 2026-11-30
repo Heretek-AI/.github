@@ -17,7 +17,10 @@ if [ "$#" -eq 0 ]; then
 fi
 
 for repo in "$@"; do
-  existing="$(gh label list --repo "$repo" --limit 500 --json name --jq '.[].name')"
+  if ! existing="$(gh label list --repo "$repo" --limit 500 --json name --jq '.[].name' 2>/dev/null)"; then
+    echo "::warning::$repo: could not list labels; skipping." >&2
+    continue
+  fi
   while IFS=$'	' read -r name color description; do
     if grep -Fxq -- "$name" <<<"$existing"; then
       if [ "${#force_flag[@]}" -gt 0 ]; then

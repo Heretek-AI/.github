@@ -25,8 +25,13 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --repo)
-      filter_repo="${2:-}"
-      shift 2
+      if [ $# -ge 2 ]; then
+        filter_repo="${2:-}"
+        shift 2
+      else
+        echo "usage: $0 [--dry-run] [--repo <name>]" >&2
+        exit 2
+      fi
       ;;
     *)
       echo "usage: $0 [--dry-run] [--repo <name>]" >&2
@@ -73,10 +78,13 @@ sync_repo() {
   if [ "$dry_run" = true ]; then
     echo "[dry-run] $full_repo (private=$is_private, tier1=$is_tier1): would PATCH hygiene defaults"
   else
-    gh api -X PATCH "/repos/$full_repo" \
+    if gh api -X PATCH "/repos/$full_repo" \
       -H "Accept: application/vnd.github+json" \
-      --input - <<<"$patch_payload" >/dev/null
-    echo "$full_repo: updated hygiene defaults"
+      --input - <<<"$patch_payload" >/dev/null 2>&1; then
+      echo "$full_repo: updated hygiene defaults"
+    else
+      echo "::notice::$full_repo: could not update hygiene defaults via API"
+    fi
   fi
 
   # 2. Dependabot security updates (public repos only; not writable via PATCH /repos)
@@ -98,9 +106,12 @@ sync_repo() {
     if [ "$dry_run" = true ]; then
       echo "[dry-run] $full_repo: would enable private vulnerability reporting"
     else
-      gh api -X PUT "/repos/$full_repo/private-vulnerability-reporting" \
-        -H "Accept: application/vnd.github+json" >/dev/null
-      echo "$full_repo: enabled private vulnerability reporting"
+      if gh api -X PUT "/repos/$full_repo/private-vulnerability-reporting" \
+        -H "Accept: application/vnd.github+json" >/dev/null 2>&1; then
+        echo "$full_repo: enabled private vulnerability reporting"
+      else
+        echo "::notice::$full_repo: could not enable private vulnerability reporting via API"
+      fi
     fi
   fi
 

@@ -34,7 +34,7 @@ function belongsToRepository(issue, repository, apiBase) {
   let url;
   try {
     url = new URL(issue.repository_url);
-  } catch (error) {
+  } catch {
     return false;
   }
   if (url.protocol !== 'https:') return false;
@@ -42,7 +42,7 @@ function belongsToRepository(issue, repository, apiBase) {
   let baseUrl;
   try {
     baseUrl = new URL(base);
-  } catch (error) {
+  } catch {
     return false;
   }
   if (url.origin !== baseUrl.origin) return false;

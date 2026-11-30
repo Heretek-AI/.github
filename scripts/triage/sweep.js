@@ -175,7 +175,7 @@ async function fetchTimeline(client, number) {
       perPage: TIMELINE_PAGE_SIZE,
       maxPages: TIMELINE_MAX_PAGES,
     });
-  } catch (error) {
+  } catch {
     // The initial timeline is optional evidence; only updated_at is permitted.
     return { events: [], capped: false, available: false };
   }
@@ -192,7 +192,7 @@ async function fetchTimeline(client, number) {
     if (!Array.isArray(terminal)) return { events, capped: true, available: true };
     if (terminal.length === 0) return { events, capped: false, available: true };
     return { events, capped: true, available: true };
-  } catch (error) {
+  } catch {
     return { events, capped: true, available: true };
   }
 }

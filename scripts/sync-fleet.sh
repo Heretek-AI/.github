@@ -23,12 +23,22 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --repo)
-      filter_repo="${2:-}"
-      shift 2
+      if [ $# -ge 2 ]; then
+        filter_repo="${2:-}"
+        shift 2
+      else
+        echo "usage: $0 [--dry-run] [--repo <repo-name>] [--tier <1|2>]" >&2
+        exit 2
+      fi
       ;;
     --tier)
-      filter_tier="${2:-}"
-      shift 2
+      if [ $# -ge 2 ]; then
+        filter_tier="${2:-}"
+        shift 2
+      else
+        echo "usage: $0 [--dry-run] [--repo <repo-name>] [--tier <1|2>]" >&2
+        exit 2
+      fi
       ;;
     *)
       echo "usage: $0 [--dry-run] [--repo <repo-name>] [--tier <1|2>]" >&2
@@ -68,13 +78,14 @@ trap 'rm -rf "$work_tmp"' EXIT
 # the number of refs pinned to stdout; unresolved refs warn on stderr.
 pin_workflow_actions() {
   local clone_dir="$1"
-  local wf line re prefix owner_repo path ref suffix quote key sha out tmp pinned
+  local wf line re prefix owner_repo path ref suffix quote key sha out tmp pinned unpinned
   local -A resolved=()
   local -A warned=()
 
   re="^([[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/[^@[:space:]\"']+)?@([^[:space:]\"'#]+)([\"']?[[:space:]]*(#.*)?)\$"
 
   pinned=0
+  unpinned=0
   for wf in "$clone_dir"/.github/workflows/*.yml "$clone_dir"/.github/workflows/*.yaml; do
     [ -f "$wf" ] || continue
     tmp="$(mktemp "${TMPDIR:-/tmp}/pin-workflow-actions-XXXXXX")"
@@ -123,13 +134,14 @@ pin_workflow_actions() {
           resolved["$key"]="$sha"
         else
           warned["$key"]=1
-          echo "::warning::Could not resolve $owner_repo@$ref; leaving unpinned" >&2
+          echo "::error::Could not resolve $owner_repo@$ref; leaving unpinned" >&2
         fi
       fi
 
       sha="${resolved[$key]:-}"
       if [ -z "$sha" ]; then
         printf '%s\n' "$line" >>"$tmp"
+        unpinned=$((unpinned + 1))
         continue
       fi
       printf '%s\n' "${prefix}${owner_repo}${path}@${sha}${quote} # ${ref}" >>"$tmp"
@@ -143,6 +155,10 @@ pin_workflow_actions() {
   done
 
   echo "$pinned"
+  if [ "$unpinned" -gt 0 ]; then
+    echo "::error::Refusing to open PR: $unpinned unpinned action ref(s) in $clone_dir" >&2
+    return 1
+  fi
 }
 
 if [ "$dry_run" = false ]; then
@@ -281,16 +297,24 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
     done
 
     # Rewrite Heretek-AI/.github/.github/workflows/<wf>.yml@<40-hex> to @$source_sha # main
+    # and keep matching tooling_ref: <40-hex> in sync (triage caller pin).
     for wf in "$clone_dir"/.github/workflows/*.{yml,yaml}; do
       [ -f "$wf" ] || continue
       sed -i -E \
         "s|(Heretek-AI/\.github/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml)@[0-9a-f]{40}([[:space:]]*#.*)?|\1@${source_sha} # main|g" \
         "$wf"
+      sed -i -E \
+        "s|(tooling_ref:[[:space:]]*)[0-9a-f]{40}([[:space:]]*(#.*)?)|\1${source_sha}\2|g" \
+        "$wf"
     done
 
     # Pin third-party action/workflow refs to full commit SHAs (the org
     # enforces sha_pinning_required: true; tag refs fail workflow startup).
-    pinned_count="$(pin_workflow_actions "$clone_dir")"
+    if ! pinned_count="$(pin_workflow_actions "$clone_dir")"; then
+      echo "::error::$full_repo has unpinned action refs; skipping PR." >&2
+      git -C "$clone_dir" checkout -- . 2>/dev/null || rm -rf "$clone_dir"
+      continue
+    fi
     if [ "$pinned_count" -gt 0 ]; then
       echo "$repo_name: pinned $pinned_count action ref(s)"
     fi
@@ -319,7 +343,11 @@ while IFS=$'\t' read -r repo_name tier profile actions_enabled sync_workflows; d
   # the PR actually carries them.
   git -C "$clone_dir" add -f .agents .opencode/skills .claude/skills .github/skills 2>/dev/null || true
   git -C "$clone_dir" commit --signoff -m "chore(org-sync): propagate Heretek-AI/.github@$short_sha standards"
-  remote_sha="$(git -C "$clone_dir" ls-remote --heads origin "$sync_branch" | awk '{print $1}')"
+  if ! remote_out="$(git -C "$clone_dir" ls-remote --heads origin "$sync_branch" 2>/dev/null)"; then
+    echo "::warning::Could not ls-remote $sync_branch for $full_repo; skipping push to avoid clobbering remote." >&2
+    continue
+  fi
+  remote_sha="$(printf '%s\n' "$remote_out" | awk '{print $1}')"
   if [ -n "$remote_sha" ]; then
     push_cmd=(git -C "$clone_dir" push --force-with-lease="$sync_branch:$remote_sha" origin "$sync_branch")
   else

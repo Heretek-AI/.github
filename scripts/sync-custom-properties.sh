@@ -9,9 +9,18 @@ manifest="$root/fleet-manifest.json"
 org="$(jq -r '.organization' "$manifest")"
 dry_run=false
 
-if [ "${1:-}" = "--dry-run" ]; then
-  dry_run=true
-fi
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run)
+      dry_run=true
+      shift
+      ;;
+    *)
+      echo "usage: $0 [--dry-run]" >&2
+      exit 2
+      ;;
+  esac
+done
 
 echo "=== $org Custom Properties Sync (dry_run=$dry_run) ==="
 

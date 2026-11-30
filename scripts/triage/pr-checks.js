@@ -42,6 +42,8 @@ const AREA_RULES = Object.freeze([
     patterns: [
       /^docs\//i,
       /\.mdx?$/i,
+      // Static filename matchers: fixed alternations with no nested
+      // quantifiers, so there is no ReDoS risk.
       /(^|\/)(README|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT|AGENTS|GEMINI|CLAUDE)(\.[A-Za-z]+)?$/i,
       /(^|\/)LICENSE(\.[A-Za-z]+)?$/i,
     ],

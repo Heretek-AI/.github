@@ -23,6 +23,7 @@ import concurrent.futures
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import urllib.parse
@@ -111,6 +112,57 @@ HTTP_STATUS_RE = re.compile(r"HTTP (\d{3})")
 SAFE_API_PATH_RE = re.compile(r"^/[A-Za-z0-9._~%/?&=+:#-]*$")
 SAFE_ORG_RE = re.compile(r"^[A-Za-z0-9-]+$")
 
+# S603/S607: never invoke a bare `"gh"` from PATH. Resolve the absolute binary
+# once via shutil.which; the API/repo paths below are still validated by
+# SAFE_API_PATH_RE / SAFE_ORG_RE and every call uses a fixed argv (no shell).
+GH_BIN = shutil.which("gh") or "gh"
+
+# fleet-manifest.json contract (schema_version 2). audit_org() and main()
+# validate this up front and fail closed (ValueError / exit 2) instead of
+# raising bare KeyError mid-audit.
+REQUIRED_MANIFEST_KEYS = (
+    "organization",
+    "profiles",
+    "repositories",
+    "forks",
+    "archive_candidates",
+    "sync_branch",
+)
+
+
+def validate_manifest(manifest: Any) -> dict[str, Any]:
+    """Fail closed on a missing/incompatible fleet manifest."""
+    if not isinstance(manifest, dict):
+        raise TypeError("fleet-manifest.json is invalid: expected a JSON object")
+    if manifest.get("schema_version") != 2:
+        raise ValueError(
+            "fleet-manifest.json is invalid: "
+            f"expected schema_version == 2 (found {manifest.get('schema_version')!r})"
+        )
+    missing = [key for key in REQUIRED_MANIFEST_KEYS if key not in manifest]
+    if missing:
+        raise ValueError(
+            "fleet-manifest.json is invalid: "
+            f"missing required key(s): {', '.join(missing)}"
+        )
+    if (
+        not isinstance(manifest.get("organization"), str)
+        or not manifest["organization"]
+    ):
+        raise ValueError(
+            "fleet-manifest.json is invalid: `organization` must be a non-empty string"
+        )
+    if not isinstance(manifest.get("sync_branch"), str) or not manifest["sync_branch"]:
+        raise ValueError(
+            "fleet-manifest.json is invalid: `sync_branch` must be a non-empty string"
+        )
+    if not isinstance(manifest.get("profiles"), dict):
+        raise TypeError("fleet-manifest.json is invalid: `profiles` must be an object")
+    for key in ("repositories", "forks", "archive_candidates"):
+        if not isinstance(manifest.get(key), list):
+            raise TypeError(f"fleet-manifest.json is invalid: `{key}` must be a list")
+    return manifest
+
 
 def empty_findings() -> dict[str, list[str]]:
     return {key: [] for key in CATEGORY_ORDER}
@@ -120,9 +172,10 @@ def gh_api(path: str) -> Any:
     """Legacy helper: returns parsed JSON or None on failure."""
     if SAFE_API_PATH_RE.fullmatch(path) is None:
         return None
-    # Fixed argv, no shell; the path is validated above.
+    # S603/S607: fixed argv, no shell; `gh` resolved via shutil.which above and
+    # the API path is validated by SAFE_API_PATH_RE before reaching the argv.
     proc = subprocess.run(  # NOSONAR
-        ["gh", "api", path], capture_output=True, text=True, check=False
+        [GH_BIN, "api", path], capture_output=True, text=True, check=False
     )
     if proc.returncode != 0:
         return None
@@ -155,9 +208,10 @@ def gh_api_status(path: str) -> tuple[Any, int]:
     """
     if SAFE_API_PATH_RE.fullmatch(path) is None:
         return None, 0
-    # Fixed argv, no shell; the path is validated above.
+    # S603/S607: fixed argv, no shell; `gh` resolved via shutil.which above and
+    # the API path is validated by SAFE_API_PATH_RE before reaching the argv.
     proc = subprocess.run(  # NOSONAR
-        ["gh", "api", path], capture_output=True, text=True, check=False
+        [GH_BIN, "api", path], capture_output=True, text=True, check=False
     )
     status = 0
     match = HTTP_STATUS_RE.search(proc.stderr or "")
@@ -615,14 +669,6 @@ def check_repo(
     custom_schema_defined: bool,
     sync_branch: str,
 ) -> dict[str, list[str]]:
-    name = repo["name"]
-
-    # Tracked forks are not processed by sync-fleet.sh or sync-repo-settings.sh.
-    # Their repo-security and supply-chain posture is therefore advisory/out of
-    # scope for --strict; manifest, secret/variable, license/description, PR, and
-    # custom-property checks stay as before.
-    is_tracked_fork = name in forks
-
     info: dict[str, list[str]] = {
         "p0": [],
         "manifest": [],
@@ -633,6 +679,19 @@ def check_repo(
         "repo_security": [],
         "custom_properties": [],
     }
+
+    # Guard: skip malformed inventory entries instead of raising KeyError.
+    if not isinstance(repo, dict):
+        return info
+    name = repo.get("name")
+    if not isinstance(name, str) or not name:
+        return info
+
+    # Tracked forks are not processed by sync-fleet.sh or sync-repo-settings.sh.
+    # Their repo-security and supply-chain posture is therefore advisory/out of
+    # scope for --strict; manifest, secret/variable, license/description, PR, and
+    # custom-property checks stay as before.
+    is_tracked_fork = name in forks
 
     if (
         name != ".github"
@@ -666,12 +725,18 @@ def check_repo(
         else []
     )
     unexpected_entries = [
-        item["name"] for item in repo_entries if item["name"] not in allowed_exceptions
+        item.get("name")
+        for item in repo_entries
+        if isinstance(item, dict)
+        and isinstance(item.get("name"), str)
+        and item.get("name") not in allowed_exceptions
     ]
     unexpected_vars = [
-        var_item["name"]
+        var_item.get("name")
         for var_item in var_entries
-        if var_item["name"] not in allowed_exceptions
+        if isinstance(var_item, dict)
+        and isinstance(var_item.get("name"), str)
+        and var_item.get("name") not in allowed_exceptions
     ]
     if unexpected_entries:
         info["p0"].append(
@@ -696,7 +761,7 @@ def check_repo(
     # Advisory visibility for managed repos and tracked forks; neither check
     # is strict, and forks are not fleet-synced.
     if entry or is_tracked_fork:
-        if not repo.get("licenseInfo") and not repo["isPrivate"]:
+        if not repo.get("licenseInfo") and not repo.get("isPrivate"):
             info["hygiene"].append(f"`{name}` is public and missing a `LICENSE` file")
         if not repo.get("description"):
             info["hygiene"].append(f"`{name}` is missing a repository description")
@@ -705,22 +770,36 @@ def check_repo(
             gh_api(f"/repos/{org}/{name}/pulls?state=open&head={org}:{sync_branch}")
             or []
         )
+        if not isinstance(prs, list):
+            prs = []
         for pr in prs:
-            created = datetime.fromisoformat(pr["created_at"].replace("Z", "+00:00"))
+            if not isinstance(pr, dict):
+                continue
+            created_raw = pr.get("created_at")
+            number = pr.get("number")
+            if not isinstance(created_raw, str) or not isinstance(number, int):
+                continue
+            try:
+                created = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+            except ValueError:
+                continue
             age_days = (now - created).days
             if age_days >= 7:
                 info["stalled_pr"].append(
-                    f"`{name}` PR #{pr['number']} (`{sync_branch}`) "
-                    f"open for {age_days} days"
+                    f"`{name}` PR #{number} (`{sync_branch}`) open for {age_days} days"
                 )
 
-    if not is_tracked_fork and not repo["isPrivate"]:
+    if not is_tracked_fork and not repo.get("isPrivate"):
         pvr = gh_api_checked(
             f"/repos/{org}/{name}/private-vulnerability-reporting",
             f"private vulnerability reporting for `{name}`",
             findings,
         )
-        if pvr is not None and pvr.get("enabled") is not True:
+        if pvr is not None and not isinstance(pvr, dict):
+            findings["unavailable"].append(
+                f"private vulnerability reporting for `{name}` returned unexpected data; posture unknown"
+            )
+        elif pvr is not None and pvr.get("enabled") is not True:
             info["repo_security"].append(
                 f"`{name}` private vulnerability reporting is not enabled"
             )
@@ -771,10 +850,10 @@ def check_repo(
                 findings["unavailable"].append(
                     unavailable_message(f"immutable releases for `{name}`", status)
                 )
-        elif immutable.get("enabled") is not True:
+        elif not isinstance(immutable, dict) or immutable.get("enabled") is not True:
             info["repo_security"].append(f"`{name}` immutable releases are not enabled")
 
-    if not is_tracked_fork and entry is not None and details is not None:
+    if not is_tracked_fork and entry is not None and isinstance(details, dict):
         if details.get("delete_branch_on_merge") is not True:
             info["repo_security"].append(
                 f"`{name}` `delete_branch_on_merge` is not `true`"
@@ -1058,12 +1137,29 @@ def check_code_security_config(
 
 
 def audit_org(manifest: dict[str, Any]) -> dict[str, Any]:
+    # Fail closed up front on a missing/incompatible manifest instead of
+    # raising bare KeyError mid-audit (schema_version == 2 gate plus required
+    # keys; see validate_manifest).
+    manifest = validate_manifest(manifest)
     org = manifest["organization"]
     findings = empty_findings()
 
-    managed = {r["name"]: r for r in manifest["repositories"]}
-    forks = {r["name"]: r for r in manifest.get("forks", [])}
-    archive_cands = {r["name"]: r for r in manifest.get("archive_candidates", [])}
+    # Skip malformed manifest entries instead of raising KeyError.
+    managed = {
+        r["name"]: r
+        for r in manifest["repositories"]
+        if isinstance(r, dict) and isinstance(r.get("name"), str)
+    }
+    forks = {
+        r["name"]: r
+        for r in manifest.get("forks", [])
+        if isinstance(r, dict) and isinstance(r.get("name"), str)
+    }
+    archive_cands = {
+        r["name"]: r
+        for r in manifest.get("archive_candidates", [])
+        if isinstance(r, dict) and isinstance(r.get("name"), str)
+    }
     tier1_count = sum(
         1 for entry in managed.values() if entry.get("protected_ruleset") is True
     )
@@ -1306,9 +1402,15 @@ def audit_org(manifest: dict[str, Any]) -> dict[str, Any]:
                 "`send_write_tokens_to_workflows` is not `false`"
             )
 
-    # 9. ORG_SYNC_TOKEN scoping (existing baseline)
-    sync_meta = gh_api(f"/orgs/{org}/actions/secrets/ORG_SYNC_TOKEN")
-    if sync_meta and sync_meta.get("visibility") != "selected":
+    # 9. ORG_SYNC_TOKEN scoping (existing baseline). Fail closed: use
+    # gh_api_checked so an unreadable secret records `unavailable` instead of
+    # silently passing the visibility check.
+    sync_meta = gh_api_checked(
+        f"/orgs/{org}/actions/secrets/ORG_SYNC_TOKEN",
+        "org secret `ORG_SYNC_TOKEN`",
+        findings,
+    )
+    if sync_meta is not None and (not isinstance(sync_meta, dict) or sync_meta.get("visibility") != "selected"):
         findings["p0_security"].append(
             "`ORG_SYNC_TOKEN` visibility is not `selected` "
             f"(expected `selected` -> `{org}/.github` only)"
@@ -1328,10 +1430,11 @@ def audit_org(manifest: dict[str, Any]) -> dict[str, Any]:
             "tier1_repo_count": tier1_count,
             "findings": findings,
         }
-    # Fixed argv, no shell; the org is validated above.
+    # S603/S607: fixed argv, no shell; `gh` resolved via shutil.which above
+    # and the org is validated by SAFE_ORG_RE before reaching the argv.
     proc = subprocess.run(  # NOSONAR
         [
-            "gh",
+            GH_BIN,
             "repo",
             "list",
             org,
@@ -1375,9 +1478,33 @@ def audit_org(manifest: dict[str, Any]) -> dict[str, Any]:
             "findings": findings,
         }
 
+    if not isinstance(all_repos, list):
+        findings["unavailable"].append(
+            "`gh repo list` returned an unexpected payload; repository inventory unknown"
+        )
+        return {
+            "organization": org,
+            "generated_at": now.isoformat(),
+            "active_repo_count": 0,
+            "managed_repo_count": len(managed),
+            "tracked_fork_count": len(forks),
+            "tier1_repo_count": tier1_count,
+            "findings": findings,
+        }
+
+    # Guard: skip malformed inventory entries instead of raising KeyError.
+    all_repos = [r for r in all_repos if isinstance(r, dict)]
     active_repos = [r for r in all_repos if not r.get("isArchived")]
-    archived_names = {r["name"] for r in all_repos if r.get("isArchived")}
-    active_public = {r["name"] for r in active_repos if not r.get("isPrivate")}
+    archived_names = {
+        r.get("name")
+        for r in all_repos
+        if r.get("isArchived") and isinstance(r.get("name"), str)
+    }
+    active_public = {
+        r.get("name")
+        for r in active_repos
+        if not r.get("isPrivate") and isinstance(r.get("name"), str)
+    }
 
     # 11. Code security configuration and public-repo attachment coverage
     expected_public_repos = {".github"} | {
@@ -1529,7 +1656,16 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"error: cannot read fleet manifest: {exc}", file=sys.stderr)
+        return 2
+    try:
+        manifest = validate_manifest(manifest)
+    except (ValueError, TypeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     report = audit_org(manifest)
 
     if args.format == "json":

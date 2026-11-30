@@ -504,9 +504,11 @@ runtime requirement is Node 20+), uses `node:test` only, and touches no network.
   the documented local check; CI does not run it, so a regression in
   `scripts/triage/` is caught only by a human or by the reviewer.
 - **`actionlint` is not a gate.** actionlint 1.7.12 rejects the organization's
-  `$/...` self-repository call syntax and does not know `job.workflow_sha`, so
-  it reports errors on a valid workflow. `zizmor` is the workflow gate; do not
-  add actionlint to the required checks for this workflow.
+  `$/...` self-repository call syntax, so it reports errors on a valid
+  workflow. `zizmor` is the workflow gate; do not add actionlint to the
+  required checks for this workflow. Triage tooling is pinned via the
+  `tooling_ref` workflow_call input (full 40-char SHA matching the `uses:` pin),
+  validated fail-closed in each job.
 - **Fleet install stays manual** until `scripts/sync-fleet.sh` learns to seed
   `triage.yml`. Until then, each repository's adoption is a reviewed pull
   request, and a repository that never adopts it simply has no triage.

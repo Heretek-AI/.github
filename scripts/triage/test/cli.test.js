@@ -317,7 +317,7 @@ test('--in rejects a directory or FIFO as a usage error without opening it', { t
   try {
     execFileSync('mkfifo', [fifo]);
     hasFifo = true;
-  } catch (error) {
+  } catch {
     // Non-POSIX host: the lstat regular-file guard still covers the path.
   }
   if (hasFifo) {
