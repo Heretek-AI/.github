@@ -54,11 +54,20 @@ jobs:
           persist-credentials: false
 
       - name: Run OpenSSF Scorecard
+        id: scorecard
+        # Advisory: Scorecard exits 0 for findings, but action/runtime failures
+        # (API errors, publish failures) must not fail the job while calibrating.
+        continue-on-error: true
         uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
         with:
           results_file: results.sarif
           results_format: sarif
           publish_results: ${{ inputs.publish_results }}
+
+      - name: Emit advisory warning on Scorecard failure
+        if: steps.scorecard.outcome == 'failure'
+        run: |
+          echo "::warning::Scorecard scan step failed (advisory mode; review job logs for details)."
 
       - name: Upload Scorecard SARIF to GitHub Security
         if: always() && inputs.upload_sarif && hashFiles('results.sarif') != ''

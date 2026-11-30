@@ -1,7 +1,7 @@
 name: Docs Lint
 
 concurrency:
-  group: docs-lint-${{ github.event.pull_request.number || github.ref }}
+  group: docs-lint-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 on:

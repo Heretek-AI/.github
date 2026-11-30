@@ -1,7 +1,7 @@
 name: OSV-Scanner
 
 concurrency:
-  group: osv-scanner-${{ github.event.pull_request.number || github.ref }}
+  group: osv-scanner-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 on:

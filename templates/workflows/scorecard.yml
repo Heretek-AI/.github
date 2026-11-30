@@ -1,7 +1,7 @@
 name: Scorecard
 
 concurrency:
-  group: scorecard-${{ github.event.pull_request.number || github.ref }}
+  group: scorecard-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 on:

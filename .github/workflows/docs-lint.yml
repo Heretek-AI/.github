@@ -47,7 +47,10 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      # vale posts findings via reviewdog annotations, which need the checks API.
+      # vale posts findings via reviewdog annotations, which need the checks
+      # API. The token is implicit: every `uses:` step automatically receives
+      # GITHUB_TOKEN with this job's permissions, so no explicit `github_token`
+      # input is required for annotations to work.
       checks: write
     steps:
       # GitHub-hosted runners only: remove or gate this step when running on
@@ -73,7 +76,7 @@ jobs:
       - name: Emit advisory warning on lychee findings
         if: steps.lychee.outcome == 'failure' && !inputs.blocking
         run: |
-          echo "::warning::lychee reported broken links (advisory mode; review job summary for details)."
+          echo "::warning::lychee reported broken links (advisory mode; review job logs for details)."
 
       - name: Lint Markdown style
         id: markdownlint
@@ -94,7 +97,9 @@ jobs:
         with:
           files: ${{ inputs.vale_files }}
           config: ${{ inputs.vale_config }}
-          fail_on_error: ${{ inputs.blocking }}
+          # Always fail the step on findings so the advisory warning below can
+          # fire: `continue-on-error` (not this flag) controls blocking.
+          fail_on_error: true
 
       - name: Emit advisory warning on vale findings
         if: steps.vale.outcome == 'failure' && !inputs.blocking

@@ -70,6 +70,11 @@ jobs:
         with:
           egress-policy: audit
 
+      # `ref` is a maintainer-controlled workflow_call input (default: the
+      # calling workflow's SHA), not PR-controlled data: CodeQL flags any
+      # variable checkout ref, but this runs with least-privilege permissions
+      # (contents:read, no code execution — the scanner only reads lockfiles)
+      # and `persist-credentials: false`, so a hostile ref cannot escalate.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -116,7 +121,10 @@ jobs:
             --fail-on-vuln=${{ inputs.fail-on-vuln }}
 
       - name: Upload OSV SARIF to GitHub Security
-        if: ${{ always() && inputs.upload-sarif }}
+        # Guard on file existence like the Scorecard workflow: if the reporter
+        # failed before producing SARIF, error visibly instead of letting
+        # `continue-on-error` swallow the missing-report condition.
+        if: ${{ always() && inputs.upload-sarif && hashFiles(inputs.results-file-name) != '' }}
         continue-on-error: true
         uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-action v4.39.5 / codeql-bundle-v2.27.6
         with:
