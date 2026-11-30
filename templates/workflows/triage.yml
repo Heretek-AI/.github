@@ -5,12 +5,16 @@ name: Triage
 #
 # Every event trigger lives in this file; the reusable workflow only declares
 # `on: workflow_call`. Copy it to .github/workflows/triage.yml in the target
-# repository. The 40-hex `uses:` pin below is a placeholder: set every `uses:`
-# pin to the full commit SHA that introduces `.github/workflows/triage.yml` and
-# scripts/triage (scripts/sync-fleet.sh rewrites the pin of any
+# repository. The 40-hex `uses:` pins below are placeholders: set every
+# `uses:` pin to the full commit SHA that introduces
+# `.github/workflows/triage.yml` and scripts/triage
+# (scripts/sync-fleet.sh rewrites the pin of any
 # `Heretek-AI/.github/.github/workflows/*.yml@<40-hex>` reference
-# automatically). The reusable workflow checks the tooling out at its own
-# `job.workflow_sha`, so that one pin covers both the YAML and the scripts.
+# automatically, keeping each matching `tooling_ref:` in sync). The reusable
+# workflow checks the tooling out at `inputs.tooling_ref`, so pass the same
+# SHA there: the `uses:` pin selects the YAML and `tooling_ref:` selects the
+# scripts, and the two must match so the workflow never runs against
+# scripts/triage from a different revision.
 #
 # `bot_login` defaults to `github-actions[bot]`, which is the author of any
 # marker comment written with the workflow token. Override it only if the apply
@@ -105,6 +109,7 @@ jobs:
       actions: read # workflow run evidence
     uses: Heretek-AI/.github/.github/workflows/triage.yml@6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # main
     with:
+      tooling_ref: 6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # must match the uses: pin above
       mode: issue
       run_id: ${{ format('{0}', github.event.issue.number) }}
       max_items: 25
@@ -123,6 +128,7 @@ jobs:
       actions: read # workflow run evidence
     uses: Heretek-AI/.github/.github/workflows/triage.yml@6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # main
     with:
+      tooling_ref: 6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # must match the uses: pin above
       mode: pr
       run_id: ${{ format('{0}', github.event.pull_request.number) }}
       max_items: 25
@@ -146,6 +152,7 @@ jobs:
       actions: read # workflow run evidence
     uses: Heretek-AI/.github/.github/workflows/triage.yml@6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # main
     with:
+      tooling_ref: 6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # must match the uses: pin above
       mode: ci
       run_id: ${{ format('{0}', github.event.workflow_run.id) }}
       max_items: 25
@@ -179,6 +186,7 @@ jobs:
       actions: read # workflow run evidence
     uses: Heretek-AI/.github/.github/workflows/triage.yml@6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # main
     with:
+      tooling_ref: 6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # must match the uses: pin above
       mode: ${{ github.event.issue.pull_request != null && 'pr' || 'issue' }}
       run_id: ${{ format('{0}', github.event.issue.number) }}
       max_items: 25
@@ -195,6 +203,7 @@ jobs:
       actions: read # workflow run evidence
     uses: Heretek-AI/.github/.github/workflows/triage.yml@6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # main
     with:
+      tooling_ref: 6b6b43c43031aa155dbbd8ce8b1e69acc7154a6b # must match the uses: pin above
       mode: sweep
       max_items: 25
     secrets:

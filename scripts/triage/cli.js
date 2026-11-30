@@ -56,6 +56,11 @@ function parseArgs(argv) {
     throw new UsageError(`unknown command: ${command}`);
   }
   const allowed = COMMAND_FLAGS[command];
+  // `flags` is a plain object keyed by CLI flag names. Prototype pollution is
+  // prevented by the allowlist below: only strings in COMMAND_FLAGS[command]
+  // (a fixed list with no __proto__/constructor/prototype entries) can reach
+  // the assignments. The explicit guard is defense in depth so a future
+  // allowlist edit cannot reintroduce the sink.
   const flags = {};
   const rest = argv.slice(1);
   for (let index = 0; index < rest.length; index += 1) {
@@ -65,6 +70,9 @@ function parseArgs(argv) {
     }
     const equals = token.indexOf('=');
     const name = equals === -1 ? token.slice(2) : token.slice(2, equals);
+    if (name === '__proto__' || name === 'constructor' || name === 'prototype') {
+      throw new UsageError(`unknown flag for ${command}: --${name}`);
+    }
     if (!allowed.includes(name)) {
       throw new UsageError(`unknown flag for ${command}: --${name}`);
     }

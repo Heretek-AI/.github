@@ -43,18 +43,22 @@ name: Triage
 # -----------
 # The workflow runs in the caller's checkout, so scripts/triage/ is not present
 # unless Heretek-AI/.github is checked out separately. Each job checks that
-# public repository out at `job.workflow_sha`: the commit SHA of the workflow
-# file that defines the job, which for a reusable workflow is this YAML file --
-# i.e. exactly the SHA the caller pinned in its `uses:` line. It then runs
-# `node .teamwork/scripts/triage/cli.js`. GitHub documents this pattern for a
-# reusable workflow that needs files co-located with its own definition
-# (`job.workflow_sha` / `job.workflow_repository`). Those job-context properties
-# are not available on GitHub Enterprise Server; this fleet runs on github.com.
+# public repository out at `inputs.tooling_ref`: the full 40-char commit SHA
+# the caller passes in, which must be identical to the SHA pinned in the
+# caller's `uses:` line for this reusable workflow. It then runs
+# `node .teamwork/scripts/triage/cli.js`.
 #
-# That keeps the tooling and the workflow on one commit: there is no second pin
-# to bump, and a caller can never run this YAML against scripts/triage from a
-# different revision. Callers must still pin `uses:` to a full commit SHA that
-# ships scripts/triage (never a branch); scripts/sync-fleet.sh bumps that pin.
+# Why an input and not a context property: `job` has no `workflow_sha` (the
+# `ref: ${{ job.workflow_sha }}` pattern actionlint flags is invalid), and
+# `github.workflow_sha`/`github.sha` describe the caller's checkout, not the
+# commit this reusable-workflow file was loaded from. There is no context that
+# exposes the reusable workflow's own pin, so the caller passes it explicitly
+# and every job validates it is 40 lowercase hex (fail-closed) before checkout.
+#
+# That keeps the tooling and the workflow on one commit: the caller bumps the
+# `uses:` pin and the matching `tooling_ref:` together (never a branch);
+# scripts/sync-fleet.sh rewrites both. The reusable workflow never runs
+# scripts/triage from a different revision than its own YAML.
 
 on:
   workflow_call:
@@ -83,6 +87,10 @@ on:
         type: string
         required: false
         default: "github-actions[bot]"
+      tooling_ref:
+        description: "Full 40-char commit SHA of Heretek-AI/.github providing scripts/triage; must match the SHA pinned in the caller's uses: line"
+        type: string
+        required: true
     secrets:
       LLM_API_KEY:
         description: "API key for the Anthropic-compatible LLM profile (organization LLM_API_KEY)"
@@ -249,12 +257,28 @@ jobs:
             exit 1
           fi
 
+      - name: Validate tooling pin
+        if: steps.org_sync_guard.outputs.skip != 'true'
+        env:
+          TOOLING_REF: ${{ inputs.tooling_ref }}
+        run: |
+          set -euo pipefail
+          # Fail closed: tooling_ref must be the full 40-char commit SHA that
+          # matches the caller's uses: pin. Never fall back to a branch.
+          case "$TOOLING_REF" in
+            [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+            *)
+              echo "::error::tooling_ref must be a full 40-char lowercase commit SHA matching the caller's uses: pin"
+              exit 1
+              ;;
+          esac
+
       - name: Check out triage tooling
         if: steps.org_sync_guard.outputs.skip != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Heretek-AI/.github
-          ref: ${{ job.workflow_sha }} # this reusable workflow's own commit; see "Tooling pin"
+          ref: ${{ inputs.tooling_ref }} # caller-pinned tooling commit; must match uses: pin; see "Tooling pin"
           path: .teamwork
           persist-credentials: false
 
@@ -381,6 +405,21 @@ jobs:
       && needs.collect.outputs.skip != 'true'
       && !(inputs.mode == 'sweep' && needs.collect.outputs.item_count == '0')
     steps:
+      - name: Validate tooling pin
+        env:
+          TOOLING_REF: ${{ inputs.tooling_ref }}
+        run: |
+          set -euo pipefail
+          # Fail closed: tooling_ref must be the full 40-char commit SHA that
+          # matches the caller's uses: pin. Never fall back to a branch.
+          case "$TOOLING_REF" in
+            [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+            *)
+              echo "::error::tooling_ref must be a full 40-char lowercase commit SHA matching the caller's uses: pin"
+              exit 1
+              ;;
+          esac
+
       # A pull request event must never check out pull-request code. Only the
       # base commit of the pull request is fetched, and credentials are dropped.
       - name: Check out caller repository (pull request base only)
@@ -405,7 +444,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Heretek-AI/.github
-          ref: ${{ job.workflow_sha }} # this reusable workflow's own commit; see "Tooling pin"
+          ref: ${{ inputs.tooling_ref }} # caller-pinned tooling commit; must match uses: pin; see "Tooling pin"
           path: .teamwork
           persist-credentials: false
 
@@ -866,11 +905,26 @@ jobs:
         || inputs.mode == 'sweep'
       )
     steps:
+      - name: Validate tooling pin
+        env:
+          TOOLING_REF: ${{ inputs.tooling_ref }}
+        run: |
+          set -euo pipefail
+          # Fail closed: tooling_ref must be the full 40-char commit SHA that
+          # matches the caller's uses: pin. Never fall back to a branch.
+          case "$TOOLING_REF" in
+            [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+            *)
+              echo "::error::tooling_ref must be a full 40-char lowercase commit SHA matching the caller's uses: pin"
+              exit 1
+              ;;
+          esac
+
       - name: Check out triage tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Heretek-AI/.github
-          ref: ${{ job.workflow_sha }} # this reusable workflow's own commit; see "Tooling pin"
+          ref: ${{ inputs.tooling_ref }} # caller-pinned tooling commit; must match uses: pin; see "Tooling pin"
           path: .teamwork
           persist-credentials: false
 

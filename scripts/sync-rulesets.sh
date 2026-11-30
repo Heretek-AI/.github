@@ -25,8 +25,13 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --repo)
-      filter_repo="${2:-}"
-      shift 2
+      if [ $# -ge 2 ]; then
+        filter_repo="${2:-}"
+        shift 2
+      else
+        echo "usage: $0 [--dry-run] [--repo <name>]" >&2
+        exit 2
+      fi
       ;;
     *)
       echo "usage: $0 [--dry-run] [--repo <name>]" >&2
@@ -245,7 +250,11 @@ process_repo() {
 
   local full_repo="$org/$repo_name"
   local rulesets
-  rulesets="$(gh api "/repos/$full_repo/rulesets" 2>/dev/null || echo '[]')"
+  local rulesets
+  if ! rulesets="$(gh api "/repos/$full_repo/rulesets" 2>/dev/null)"; then
+    echo "::warning::$full_repo: could not list rulesets; skipping." >&2
+    return 0
+  fi
 
   local branch_id tag_id
   branch_id="$(jq -r '

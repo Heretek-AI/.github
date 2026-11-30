@@ -34,10 +34,8 @@ for skill_md in "$skills_dir"/*/SKILL.md; do
   fi
 
   frontmatter="$(awk 'NR==1 && $0=="---" {in_fm=1; next} in_fm && $0=="---" {exit} in_fm {print}' "$skill_md")"
-  name_val="$(printf '%s
-' "$frontmatter" | sed -n 's/^name:[[:space:]]*//p' | tr -d '"' | tr -d "'")"
-  desc_val="$(printf '%s
-' "$frontmatter" | sed -n 's/^description:[[:space:]]*//p')"
+  name_val="$(printf '%s' "$frontmatter" | python3 -c 'import sys, yaml; data = yaml.safe_load(sys.stdin.read() or "{}") or {}; print(data.get("name", "") or "")')"
+  desc_val="$(printf '%s' "$frontmatter" | python3 -c 'import sys, yaml; data = yaml.safe_load(sys.stdin.read() or "{}") or {}; print(data.get("description", "") or "")')"
 
   # 3. Validate name matches directory and spec regex ^[a-z0-9]+(-[a-z0-9]+)*$ (1-64 chars)
   if [ -z "$name_val" ]; then

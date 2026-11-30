@@ -374,9 +374,9 @@ fi
 
 # 8. Verification snapshot
 echo "--- Verification ---"
-gh api "/orgs/$org/actions/permissions" --jq '{enabled_repositories, allowed_actions, sha_pinning_required}'
-gh api "/orgs/$org/actions/permissions/workflow" --jq '{default_workflow_permissions, can_approve_pull_request_reviews}'
-gh api "/orgs/$org/actions/permissions/fork-pr-contributor-approval" --jq '{approval_policy}'
+gh api "/orgs/$org/actions/permissions" --jq '{enabled_repositories, allowed_actions, sha_pinning_required}' 2>/dev/null || true
+gh api "/orgs/$org/actions/permissions/workflow" --jq '{default_workflow_permissions, can_approve_pull_request_reviews}' 2>/dev/null || true
+gh api "/orgs/$org/actions/permissions/fork-pr-contributor-approval" --jq '{approval_policy}' 2>/dev/null || true
 gh api "/orgs/$org/actions/permissions/fork-pr-workflows-private-repos" --jq '{run_workflows_from_fork_pull_requests, require_approval_for_fork_pr_workflows}' 2>/dev/null || true
 gh api "/orgs/$org/actions/permissions/self-hosted-runners" --jq '{enabled_repositories}' 2>/dev/null || true
 gh api "/orgs/$org/code-security/configurations" --jq '[.[] | select(.target_type == "organization") | {id, name, enforcement}]' 2>/dev/null || true

@@ -40,7 +40,7 @@ function trackerMarker(workflow) {
 // @mentions so untrusted text cannot inject markup, a second marker, a
 // heading, a link, a remote image (tracking pixel) or a notification.
 const INVISIBLE_PATTERN = /[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/g;
-const MARKDOWN_PATTERN = /([\\`*_{}\[\]()#!|~])/g;
+const MARKDOWN_PATTERN = /([\\`*_{}[\]()#!|~])/g;
 
 function neutralize(text, maxLen) {
   let value = String(text === null || text === undefined ? '' : text);

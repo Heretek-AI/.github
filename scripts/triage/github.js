@@ -47,7 +47,7 @@ function normalizeApiBase(raw) {
   let parsed;
   try {
     parsed = new URL(trimmed);
-  } catch (error) {
+  } catch {
     throw new TypeError('apiBase must be an absolute https URL');
   }
   if (parsed.protocol !== 'https:') {
@@ -125,7 +125,7 @@ function createClient(options) {
     if (text !== '') {
       try {
         payload = JSON.parse(text);
-      } catch (error) {
+      } catch {
         payload = null;
       }
     }
