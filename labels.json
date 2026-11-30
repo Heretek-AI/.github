@@ -53,5 +53,75 @@
     "name": "org-sync",
     "color": "1d76db",
     "description": "Automated standardization PR from Heretek-AI/.github"
+  },
+  {
+    "name": "needs triage",
+    "color": "d29922",
+    "description": "New issue or pull request awaiting its first triage pass"
+  },
+  {
+    "name": "needs repro",
+    "color": "bf8700",
+    "description": "Waiting on a minimal reproduction from the reporter"
+  },
+  {
+    "name": "needs-human",
+    "color": "cf222e",
+    "description": "Human attention requested; automation treats this as a signal, not a halt"
+  },
+  {
+    "name": "priority/p0",
+    "color": "69164e",
+    "description": "Drop everything: outage or security impact"
+  },
+  {
+    "name": "priority/p1",
+    "color": "972070",
+    "description": "Next up: important, a workaround may exist"
+  },
+  {
+    "name": "priority/p2",
+    "color": "ca2b95",
+    "description": "Normal queue: scheduled work"
+  },
+  {
+    "name": "priority/p3",
+    "color": "dd5fb3",
+    "description": "Backlog: nice to have when time allows"
+  },
+  {
+    "name": "area/ci",
+    "color": "52606d",
+    "description": "Continuous integration workflows and runners"
+  },
+  {
+    "name": "area/docs",
+    "color": "616e7c",
+    "description": "Documentation, guides and README files"
+  },
+  {
+    "name": "area/deps",
+    "color": "7b8794",
+    "description": "Dependency updates and lockfiles"
+  },
+  {
+    "name": "area/frontend",
+    "color": "323f4b",
+    "description": "User interface and client-side code"
+  },
+  {
+    "name": "area/backend",
+    "color": "3e4c59",
+    "description": "Server-side code, APIs and data access"
+  },
+  {
+    "name": "area/test",
+    "color": "9aa5b1",
+    "description": "Tests, fixtures and coverage tooling"
+  },
+  {
+    "name": "area/build",
+    "color": "cbd2d9",
+    "description": "Build system, packaging and release artifacts"
   }
 ]
