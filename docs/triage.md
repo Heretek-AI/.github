@@ -437,7 +437,7 @@ To install in a repository:
 ```bash
 jq empty labels.json
 node --test "scripts/triage/test/*.test.js"
-uvx "zizmor@1.30.1" --format=plain .
+uvx "zizmor@1.33.1" --format=plain .
 ```
 
 `node --test` is dependency-free (the quoted-glob form needs Node 22+; the
