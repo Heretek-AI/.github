@@ -116,10 +116,19 @@ trap 'rm -rf "$work_tmp"' EXIT
 # Associative arrays stay empty until pin_workflow_actions() fills them.
 declare -A _pin_sha_cache=()
 declare -A _pin_warned=()
-# org-actions-allowlist.json patterns (base `owner/repo` globs with `@*`
-# stripped) loaded once below, plus the github-owned creator-class flag.
-_allowlist_patterns=()
-_allowlist_github_owned="false"
+# _allowlist_patterns / _allowlist_github_owned are loaded ONCE above (the
+# single source of truth). They must NOT be re-initialised here: a second
+# `_allowlist_patterns=()` wipe would make allowlist_allows() deny every
+# owner (including actions/*) and silently downgrade pinning to
+# safe-files-only PRs. Post-init assertion fails closed if the load broke.
+if [ "${#_allowlist_patterns[@]}" -eq 0 ]; then
+  echo "error: org-actions-allowlist.json patterns empty after load; refusing to pin" >&2
+  exit 2
+fi
+if [ "$_allowlist_github_owned" != "true" ] && [ "$_allowlist_github_owned" != "false" ]; then
+  echo "error: org-actions-allowlist.json github_owned_allowed is not a boolean; refusing to pin" >&2
+  exit 2
+fi
 
 # Fail-closed allowlist gate: every third-party `owner/repo` pinned below
 # must be covered by org-actions-allowlist.json. `actions/*` and `github/*`
@@ -280,6 +289,13 @@ echo "=== Heretek-AI Fleet Sync v2 (@$short_sha, dry_run=$dry_run, tier=${filter
 sync_one_repo() {
   local repo_name="$1" tier="$2" profile="$3" actions_enabled="$4" sync_workflows="$5"
   local full_repo clone_dir default_branch
+  # Fail-closed repo_name charset guard: manifest-controlled but used in
+  # clone_dir/git -C/cp paths, so reject path separators and traversal
+  # before any filesystem use.
+  if [[ ! "$repo_name" =~ ^[A-Za-z0-9_.-]+$ ]] || [[ "$repo_name" == *".."* ]] || [[ "$repo_name" == *"/"* ]]; then
+    echo "::error::$org/$repo_name has an invalid repository name; refusing to sync." >&2
+    return 1
+  fi
   full_repo="$org/$repo_name"
   echo "--- Processing $full_repo (tier=$tier, profile=$profile, actions_enabled=$actions_enabled, sync_workflows=$sync_workflows) ---"
 
@@ -327,6 +343,13 @@ sync_one_repo() {
 
   # 3. Copy stack-specific lefthook.yml
   lefthook_tpl="$(jq -r --arg p "$profile" '.profiles[$p].lefthook_template' "$manifest")" || return 1
+  # Fail-closed template containment guard: the manifest profile controls
+  # this relative path, so require the templates/lefthook/ prefix and a
+  # safe charset before joining it onto $root.
+  if [[ ! "$lefthook_tpl" =~ ^templates/lefthook/[A-Za-z0-9_.-]+\.yml$ ]] || [[ "$lefthook_tpl" == *".."* ]]; then
+    echo "::error::$full_repo has an invalid lefthook_template ($lefthook_tpl); refusing to sync." >&2
+    return 1
+  fi
   cp "$root/$lefthook_tpl" "$clone_dir/lefthook.yml" || return 1
 
   # 4. Seed .editorconfig (marker-gated: seed missing, refresh managed,
