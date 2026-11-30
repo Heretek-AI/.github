@@ -117,7 +117,7 @@ jobs:
             --output-certificate "$SBOM_FILE.pem"
 
       - name: Upload SBOM signatures
-        uses: actions/upload-artifact@89ef406dd8d7e03cfd12d9e0a4a378f454709029 # v4.3.5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom-signatures
           path: |
