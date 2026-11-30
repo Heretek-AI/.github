@@ -1,0 +1,42 @@
+name: Sync Tier 1 Rulesets
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Optional single repository name (e.g. TAT-2); leave blank for all Tier 1 repos"
+        type: string
+        default: ""
+      dry_run:
+        description: "Preview ruleset updates without modifying rulesets"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  sync-rulesets:
+    name: Reconcile zero-bypass Tier 1 rulesets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sync Tier 1 branch and tag rulesets
+        env:
+          GH_TOKEN: ${{ secrets.ORG_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TARGET_REPO: ${{ inputs.repo }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ -n "$TARGET_REPO" ]; then
+            args+=(--repo "$TARGET_REPO")
+          fi
+          bash scripts/sync-rulesets.sh "${args[@]}"

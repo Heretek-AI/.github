@@ -1,0 +1,34 @@
+name: Sync Organization Custom Properties
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview custom-property updates without modifying them"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  sync-custom-properties:
+    name: Apply fleet-manifest.json custom properties
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sync organization custom properties
+        env:
+          GH_TOKEN: ${{ secrets.ORG_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          bash scripts/sync-custom-properties.sh "${args[@]}"

@@ -1,0 +1,42 @@
+name: Sync Repository Settings
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Optional single repository name (e.g. bilderberg); leave blank for all managed repos"
+        type: string
+        default: ""
+      dry_run:
+        description: "Preview repository-setting updates without modifying settings"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  sync-repo-settings:
+    name: Enforce per-repository security and hygiene settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sync repository security and hygiene settings
+        env:
+          GH_TOKEN: ${{ secrets.ORG_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TARGET_REPO: ${{ inputs.repo }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ -n "$TARGET_REPO" ]; then
+            args+=(--repo "$TARGET_REPO")
+          fi
+          bash scripts/sync-repo-settings.sh "${args[@]}"

@@ -1,0 +1,42 @@
+name: Harden Organization
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview organization hardening without modifying settings"
+        type: boolean
+        default: true
+      prune:
+        description: "Delete the stale OPENCODE_API_KEY org secret after previewing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  harden-org:
+    name: Enforce organization security and Actions baselines
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Harden organization baselines
+        env:
+          GH_TOKEN: ${{ secrets.ORG_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PRUNE: ${{ inputs.prune }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ "$PRUNE" = "true" ]; then
+            args+=(--prune)
+          fi
+          bash scripts/harden-org.sh "${args[@]}"

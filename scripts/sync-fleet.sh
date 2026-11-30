@@ -8,6 +8,16 @@
 #
 # Usage:
 #   scripts/sync-fleet.sh [--dry-run] [--repo <repo-name>] [--tier <1|2>]
+#
+# FORKS (limited active-fork sync design): entries under `forks[]` in
+# fleet-manifest.json (currently heretek-control-core as a reference fork, and
+# OmniRoute / openrig as active forks) are NEVER file-synced by this script —
+# the main loop below iterates `.repositories[]` only. Forks receive org custom
+# properties only (tier=fork, managed_by=manual via
+# scripts/sync-custom-properties.sh). File sync to a fork requires an explicit
+# opt-in (a `repositories[]` entry or a dedicated opt-in flag), never a
+# default. See fleet-manifest.json `_forks_design` and
+# docs/organization-governance.md §3.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -69,6 +79,16 @@ sync_branch="$(jq -r '.sync_branch' "$manifest")"
 source_sha="$(git -C "$root" rev-parse HEAD)"
 short_sha="$(git -C "$root" rev-parse --short HEAD)"
 
+# Load the Actions allowlist once per run for the pin cross-check inside
+# pin_workflow_actions(). Failing closed here (exit 2): without the allowlist
+# the cross-check cannot prove coverage, so no pinning run may proceed.
+if ! _allowlist_github_owned="$(jq -r '.github_owned_allowed // false' "$root/org-actions-allowlist.json")" ||
+  ! mapfile -t _allowlist_patterns < <(jq -r '.patterns_allowed[]' "$root/org-actions-allowlist.json") ||
+  [ "${#_allowlist_patterns[@]}" -eq 0 ]; then
+  echo "error: could not load org-actions-allowlist.json patterns; refusing to pin" >&2
+  exit 2
+fi
+
 # Commit as the token owner. Rulesets may enable
 # require_extra_approval_for_unattributed_changes; a synthetic bot identity
 # makes org-sync PRs require an approval nobody can self-supply. Attributing
@@ -90,14 +110,58 @@ fi
 work_tmp="$(mktemp -d -t heretek-fleet-sync-XXXXXX)"
 trap 'rm -rf "$work_tmp"' EXIT
 
+# Shared SHA cache + allowlist data across ALL repositories in this run.
+# Declared globally (never per-repo) so a `uses:` ref resolved for the first
+# repository is reused for every later one: no per-repo re-resolution storm.
+# Associative arrays stay empty until pin_workflow_actions() fills them.
+declare -A _pin_sha_cache=()
+declare -A _pin_warned=()
+# org-actions-allowlist.json patterns (base `owner/repo` globs with `@*`
+# stripped) loaded once below, plus the github-owned creator-class flag.
+_allowlist_patterns=()
+_allowlist_github_owned="false"
+
+# Fail-closed allowlist gate: every third-party `owner/repo` pinned below
+# must be covered by org-actions-allowlist.json. `actions/*` and `github/*`
+# are covered by the `github_owned_allowed` creator class; every other owner
+# needs an explicit `patterns_allowed` glob (matched with bash globbing, so
+# `Homebrew/actions/*` covers any repo under that owner). Verified-creator
+# actions have no offline creator signal, so they are NOT exempt here: they
+# need an explicit pattern too. Uncovered owners fail closed (the caller
+# restores workflow files and syncs safe files only).
+allowlist_allows() {
+  local owner_repo="$1"
+  local owner="${owner_repo%%/*}"
+  local pat base
+  if [ "$_allowlist_github_owned" = "true" ]; then
+    case "$owner" in
+      actions | github) return 0 ;;
+    esac
+  fi
+  for pat in ${_allowlist_patterns[@]+"${_allowlist_patterns[@]}"}; do
+    base="${pat%@*}"
+    # Intentional glob match against allowlist patterns (may contain `*`).
+    # shellcheck disable=SC2053
+    if [[ "$owner_repo" == $base ]]; then
+      return 0
+    fi
+    # A trailing `/*` also covers the repo itself: `Homebrew/actions/*`
+    # must cover `uses: Homebrew/actions/<subpath>`, whose parsed
+    # owner_repo is exactly `Homebrew/actions`.
+    if [[ "$base" == */\* ]] && [[ "$owner_repo" == "${base%/\*}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Pin third-party `uses:` refs to full-length commit SHAs (org policy:
 # sha_pinning_required). Rewrites every workflow file in the clone and prints
 # the number of refs pinned to stdout; unresolved refs warn on stderr.
 pin_workflow_actions() {
   local clone_dir="$1"
-  local wf line re prefix owner_repo path ref suffix quote key sha out tmp pinned unpinned
-  local -A resolved=()
-  local -A warned=()
+  local wf line re prefix owner_repo path ref suffix quote key sha out tmp pinned unpinned attempt
+  # NOTE: _pin_sha_cache / _pin_warned are intentionally global (see above).
 
   re="^([[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/[^@[:space:]\"']+)?@([^[:space:]\"'#]+)([\"']?[[:space:]]*(#.*)?)\$"
 
@@ -134,10 +198,32 @@ pin_workflow_actions() {
       fi
 
       key="$owner_repo@$ref"
-      if [ -z "${resolved[$key]:-}" ] && [ -z "${warned[$key]:-}" ]; then
+      # Fail closed BEFORE any network: an owner the allowlist does not
+      # cover is never resolved or pinned. The message names the exact
+      # pattern the operator must add to org-actions-allowlist.json.
+      if ! allowlist_allows "$owner_repo"; then
+        echo "::error::$(basename "$clone_dir") uses $owner_repo@$ref, which is not covered by org-actions-allowlist.json; add '$owner_repo@*' to patterns_allowed (or enable the matching creator class) before fleet-sync can pin it. Leaving workflow files untouched for this repository." >&2
+        printf '%s\n' "$line" >>"$tmp"
+        unpinned=$((unpinned + 1))
+        continue
+      fi
+      if [ -z "${_pin_sha_cache[$key]:-}" ] && [ -z "${_pin_warned[$key]:-}" ]; then
         sha=""
-        if out="$(timeout 30 git ls-remote "https://github.com/$owner_repo" \
-          "refs/tags/$ref^{}" "refs/tags/$ref" "refs/heads/$ref" 2>/dev/null)"; then
+        out=""
+        # Bounded retry with linear backoff (2s, 4s): transient
+        # network/DNS failures retry; a final failure warns once and
+        # the shared cache records it so later repos skip it too.
+        for attempt in 1 2 3; do
+          if out="$(timeout 30 git ls-remote "https://github.com/$owner_repo" \
+            "refs/tags/$ref^{}" "refs/tags/$ref" "refs/heads/$ref" 2>/dev/null)"; then
+            break
+          fi
+          out=""
+          if [ "$attempt" -lt 3 ]; then
+            sleep "$((attempt * 2))"
+          fi
+        done
+        if [ -n "$out" ]; then
           # Prefer the peeled tag commit, then the tag, then the branch.
           sha="$(printf '%s\n' "$out" | awk -v want="refs/tags/$ref^{}" '$2 == want { print $1; exit }')"
           if [ -z "$sha" ]; then
@@ -148,14 +234,14 @@ pin_workflow_actions() {
           fi
         fi
         if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-          resolved["$key"]="$sha"
+          _pin_sha_cache["$key"]="$sha"
         else
-          warned["$key"]=1
-          echo "::error::Could not resolve $owner_repo@$ref; leaving unpinned" >&2
+          _pin_warned["$key"]=1
+          echo "::error::Could not resolve $owner_repo@$ref after 3 attempts; leaving unpinned" >&2
         fi
       fi
 
-      sha="${resolved[$key]:-}"
+      sha="${_pin_sha_cache[$key]:-}"
       if [ -z "$sha" ]; then
         printf '%s\n' "$line" >>"$tmp"
         unpinned=$((unpinned + 1))
