@@ -54,8 +54,8 @@ if not isinstance(desc, str):
     desc = ""
 print(name)
 print(len(desc))')"
-  name_val="$(printf '%s\n' "$parse_out" | sed -n '1p')"
-  desc_len="$(printf '%s\n' "$parse_out" | sed -n '2p')"
+  name_val="$(printf '%s' "$parse_out" | sed '$d')"
+  desc_len="$(printf '%s' "$parse_out" | tail -n 1)"
 
   # 3. Validate name matches directory and spec regex ^[a-z0-9]+(-[a-z0-9]+)*$ (1-64 chars)
   if [ -z "$name_val" ]; then

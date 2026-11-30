@@ -795,7 +795,11 @@ def check_repo(
             f"private vulnerability reporting for `{name}`",
             findings,
         )
-        if pvr is not None and (not isinstance(pvr, dict) or pvr.get("enabled") is not True):
+        if pvr is not None and not isinstance(pvr, dict):
+            findings["unavailable"].append(
+                f"private vulnerability reporting for `{name}` returned unexpected data; posture unknown"
+            )
+        elif pvr is not None and pvr.get("enabled") is not True:
             info["repo_security"].append(
                 f"`{name}` private vulnerability reporting is not enabled"
             )

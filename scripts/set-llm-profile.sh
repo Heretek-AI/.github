@@ -44,49 +44,64 @@ while [ "$#" -gt 0 ]; do
 		shift
 		;;
 	--provider)
-		if [ $# -ge 2 ] && [[ "${2:-}" != -* ]]; then
-			provider="${2:-}"
-			shift 2
-		else
+		if [ $# -lt 2 ]; then
 			echo "ERROR: --provider requires a value" >&2
 			exit 2
+		elif [[ "${2:-}" == -* ]]; then
+			echo "ERROR: --provider requires a value (got '$2', which looks like an option)" >&2
+			exit 2
+		else
+			provider="${2:-}"
+			shift 2
 		fi
 		;;
 	--base-url)
-		if [ $# -ge 2 ] && [[ "${2:-}" != -* ]]; then
-			base_url="${2:-}"
-			shift 2
-		else
+		if [ $# -lt 2 ]; then
 			echo "ERROR: --base-url requires a value" >&2
 			exit 2
+		elif [[ "${2:-}" == -* ]]; then
+			echo "ERROR: --base-url requires a value (got '$2', which looks like an option)" >&2
+			exit 2
+		else
+			base_url="${2:-}"
+			shift 2
 		fi
 		;;
 	--model)
-		if [ $# -ge 2 ] && [[ "${2:-}" != -* ]]; then
-			model="${2:-}"
-			shift 2
-		else
+		if [ $# -lt 2 ]; then
 			echo "ERROR: --model requires a value" >&2
 			exit 2
+		elif [[ "${2:-}" == -* ]]; then
+			echo "ERROR: --model requires a value (got '$2', which looks like an option)" >&2
+			exit 2
+		else
+			model="${2:-}"
+			shift 2
 		fi
 		;;
 	--opencode-model)
-		if [ $# -ge 2 ] && [[ "${2:-}" != -* ]]; then
-			opencode_model="${2:-}"
-			shift 2
-		else
+		if [ $# -lt 2 ]; then
 			echo "ERROR: --opencode-model requires a value" >&2
 			exit 2
+		elif [[ "${2:-}" == -* ]]; then
+			echo "ERROR: --opencode-model requires a value (got '$2', which looks like an option)" >&2
+			exit 2
+		else
+			opencode_model="${2:-}"
+			shift 2
 		fi
 		;;
 	--protocol)
-		if [ $# -ge 2 ] && [[ "${2:-}" != -* ]]; then
+		if [ $# -lt 2 ]; then
+			echo "ERROR: --protocol requires a value" >&2
+			exit 2
+		elif [[ "${2:-}" == -* ]]; then
+			echo "ERROR: --protocol requires a value (got '$2', which looks like an option)" >&2
+			exit 2
+		else
 			protocol="${2:-}"
 			protocol_set=true
 			shift 2
-		else
-			echo "ERROR: --protocol requires a value" >&2
-			exit 2
 		fi
 		;;
 	-*)
@@ -94,6 +109,10 @@ while [ "$#" -gt 0 ]; do
 		exit 2
 		;;
 	*)
+		if [ -n "$profile_name" ]; then
+			echo "ERROR: unexpected argument: $1" >&2
+			exit 2
+		fi
 		profile_name="$1"
 		shift
 		;;
@@ -115,6 +134,13 @@ if [ -n "$profile_name" ]; then
 	key_secret="$(jq -r --arg p "$profile_name" '.profiles[$p].key_secret // empty' "$profiles_file")"
 fi
 protocol="${protocol:-openai}"
+case "$protocol" in
+	openai|anthropic) ;;
+	*)
+		echo "ERROR: Unsupported protocol '$protocol' (expected openai|anthropic)" >&2
+		exit 2
+		;;
+esac
 
 if [ -z "$provider" ] || [ -z "$base_url" ] || [ -z "$model" ]; then
 	echo "usage: $0 [--dry-run] [--set-key-stdin] <profile-name>" >&2
@@ -188,7 +214,7 @@ set_org_var "OCR_LLM_USE_ANTHROPIC" "$use_anthropic"
 set_org_var "OPENCODE_MODEL" "$opencode_model"
 
 if [ "$set_key_stdin" = true ]; then
-	IFS= read -r api_key || [[ -n "$api_key" ]]
+	IFS= read -r api_key || true
 	if [ -z "$api_key" ]; then
 		echo "ERROR: Empty API key read from stdin." >&2
 		exit 1
