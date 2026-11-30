@@ -121,23 +121,26 @@ function findNeedsReproLabeledAt(events) {
   return null;
 }
 
-// Prefer the moment the label was applied. The conservative fallback to
-// updated_at (label changes touch it) is reserved for a timeline that is
-// genuinely unavailable (the endpoint errored or does not exist). created_at is
-// never label-age evidence: an issue can be old while its current needs-repro
-// label is new. A timeline that is fully available and still has no `needs repro`
-// labeled event is evidence of absence: the issue carries the label but the
-// event log never shows it being applied, so returning updated_at would silently
-// convert "14 days with the label" into "14 days of inactivity". When the
-// bounded timeline budget was exhausted without finding the label event the age
-// is unknown for the same reason. Both unknown paths make the caller skip
-// demotion and report the distinct basis.
+// A capped ascending prefix is never label-age evidence: later events beyond
+// the fetched pages may have removed and re-applied the label. Check the cap
+// before scanning prefix events, so even an old visible label event cannot
+// anchor demotion. For a complete timeline, prefer the moment the label was
+// applied. The conservative fallback to updated_at (label changes touch it) is
+// reserved for a timeline that is genuinely unavailable (the endpoint errored or
+// does not exist). created_at is never label-age evidence: an issue can be old
+// while its current needs-repro label is new. A timeline that is fully available
+// and still has no `needs repro` labeled event is evidence of absence: the issue
+// carries the label but the event log never shows it being applied, so returning
+// updated_at would silently convert "14 days with the label" into "14 days of
+// inactivity". When the bounded timeline budget was exhausted, the age is
+// unknown regardless of visible prefix events. Both unknown paths make the
+// caller skip demotion and report the distinct basis.
 function resolveReproAnchor(events, issue, timeline) {
-  const labeledAt = findNeedsReproLabeledAt(events);
-  if (labeledAt !== null) return { since: labeledAt, basis: 'label-event' };
   if (timeline && timeline.capped === true) {
     return { since: null, basis: 'unknown-capped', capped: true };
   }
+  const labeledAt = findNeedsReproLabeledAt(events);
+  if (labeledAt !== null) return { since: labeledAt, basis: 'label-event' };
   // The timeline was read to the end and simply never had a needs-repro event.
   if (timeline && timeline.available === true) {
     return { since: null, basis: 'unknown-no-event' };

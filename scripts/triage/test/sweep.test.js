@@ -333,6 +333,45 @@ test('a needs-repro label event past the first timeline page is still found', as
   assert.ok(timelineCalls.length >= 2, `expected paginated timeline reads, saw ${timelineCalls.length}`);
 });
 
+test('a capped timeline never trusts a visible prefix label anchor', async () => {
+  const events = [{
+    event: 'labeled',
+    label: { name: 'needs repro' },
+    created_at: '2020-01-01T00:00:00Z',
+  }];
+  for (let index = 1; index <= 999; index += 1) {
+    events.push({
+      event: 'commented',
+      created_at: new Date(Date.UTC(2020, 0, 1 + index)).toISOString(),
+    });
+  }
+  // These last two events are outside the 1,000-event prefix. The old visible
+  // label event is not the current label age: the label was removed and re-added.
+  events.push(
+    { event: 'unlabeled', label: { name: 'needs repro' }, created_at: '2026-11-27T12:00:00Z' },
+    { event: 'labeled', label: { name: 'needs repro' }, created_at: '2026-11-27T12:00:00Z' },
+  );
+
+  const client = createFakeClient({
+    issues: [issue(1, '2020-01-01T00:00:00Z', ['needs repro'], { updated_at: '2026-11-28T00:00:00Z' })],
+    timeline: { 1: events },
+  });
+
+  const result = await runSweep({ client, maxItems: 10, now: NOW });
+
+  assert.equal(events.length, 1002);
+  const timelineCalls = client.calls.filter((call) => call.method === 'getIssueTimeline');
+  assert.equal(timelineCalls.length, 10, 'the real paginator stops after ten full pages');
+  const action = result.actions.find((entry) => entry.number === 1);
+  assert.equal(result.demoted, 0, 'a stale prefix anchor must not cause demotion');
+  assert.equal(action.action, 'skipped');
+  assert.equal(action.reason, 'timeline-capped');
+  assert.equal(action.ageBasis, 'unknown-capped');
+  assert.equal(client.writeCalls().length, 0);
+  assert.equal(client.labelNames(1).includes('needs repro'), true);
+  assert.equal(client.labelNames(1).includes('needs triage'), false);
+});
+
 test('a capped timeline without a label event is unknown, not updated_at', async () => {
   const events = Array.from({ length: 1000 }, () => ({
     event: 'commented',

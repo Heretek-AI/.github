@@ -143,13 +143,14 @@ deterministic demotion pass.
 Selection is at most 25 items, oldest-first, with a reserved share for
 `needs repro` candidates fetched independently by label. Demotion to
 `needs triage` happens after 14 days **with the label**. The timeline is
-paginated in bounded 100-event pages (up to 10 pages); if the budget is
-exhausted before a `needs repro` label event is found, the item is skipped with
-`ageBasis: "unknown-capped"` instead of silently substituting `updated_at`,
-which measures inactivity rather than label age. A timeline that is read to the
-end and still has no such event is skipped with `reason:
-"timeline-complete-no-event"` and `ageBasis: "unknown-no-event"`, because a
-complete log without the event is not evidence for any age. `updated_at` is
+paginated in bounded 100-event pages (up to 10 pages). Capped timelines never
+trust prefix anchors, even when the fetched prefix contains a `needs repro` label
+event: later pages may have removed and re-applied the label. Every capped
+timeline is skipped with `ageBasis: "unknown-capped"` instead of silently
+substituting `updated_at`, which measures inactivity rather than label age. A
+timeline that is read to the end and still has no such event is skipped with
+`reason: "timeline-complete-no-event"` and `ageBasis: "unknown-no-event"`, because
+a complete log without the event is not evidence for any age. `updated_at` is
 used only when the timeline is genuinely unavailable (the endpoint is missing or
 the request failed). `created_at` is never used as label-age evidence; if the
 timeline is unavailable and `updated_at` is missing or invalid, the item is
