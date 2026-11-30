@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+# Org-wide mutation: serialize manual dispatches so a dry-run preview and a
+# live apply (or two rapid clicks) cannot interleave API PATCH calls.
+concurrency:
+  group: sync-custom-properties
+  cancel-in-progress: false
+
 jobs:
   sync-custom-properties:
     name: Apply fleet-manifest.json custom properties

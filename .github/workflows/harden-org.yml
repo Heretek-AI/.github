@@ -15,6 +15,12 @@ on:
 permissions:
   contents: read
 
+# Org-wide mutation: serialize manual dispatches so a dry-run preview and a
+# live apply (or two rapid clicks) cannot interleave API PATCH calls.
+concurrency:
+  group: harden-org
+  cancel-in-progress: false
+
 jobs:
   harden-org:
     name: Enforce organization security and Actions baselines

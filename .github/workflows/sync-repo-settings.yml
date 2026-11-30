@@ -15,6 +15,12 @@ on:
 permissions:
   contents: read
 
+# Org-wide mutation: serialize manual dispatches so a dry-run preview and a
+# live apply (or two rapid clicks) cannot interleave API PATCH calls.
+concurrency:
+  group: sync-repo-settings
+  cancel-in-progress: false
+
 jobs:
   sync-repo-settings:
     name: Enforce per-repository security and hygiene settings

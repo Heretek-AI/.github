@@ -169,7 +169,7 @@ allowlist_allows() {
 # the number of refs pinned to stdout; unresolved refs warn on stderr.
 pin_workflow_actions() {
   local clone_dir="$1"
-  local wf line re prefix owner_repo path ref suffix quote key sha out tmp pinned unpinned attempt
+  local wf line re prefix owner_repo path ref suffix quote key sha out tmp pinned unpinned attempt _ls_err
   # NOTE: _pin_sha_cache / _pin_warned are intentionally global (see above).
 
   re="^([[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/[^@[:space:]\"']+)?@([^[:space:]\"'#]+)([\"']?[[:space:]]*(#.*)?)\$"
@@ -220,18 +220,29 @@ pin_workflow_actions() {
         sha=""
         out=""
         # Bounded retry with linear backoff (2s, 4s): transient
-        # network/DNS failures retry; a final failure warns once and
-        # the shared cache records it so later repos skip it too.
+        # network/DNS failures retry; permanent git failures (unknown
+        # repo, revoked access) fail fast instead of burning timeouts
+        # + backoff, and the shared cache records the outcome so later
+        # repos skip it too.
         for attempt in 1 2 3; do
+          _ls_err="$(mktemp "${TMPDIR:-/tmp}/ls-remote-err-XXXXXX")" || return 1
           if out="$(timeout 30 git ls-remote "https://github.com/$owner_repo" \
-            "refs/tags/$ref^{}" "refs/tags/$ref" "refs/heads/$ref" 2>/dev/null)"; then
+            "refs/tags/$ref^{}" "refs/tags/$ref" "refs/heads/$ref" 2>"$_ls_err")"; then
+            rm -f "$_ls_err"
             break
           fi
           out=""
+          if grep -qiE 'repository not found|authentication failed|could not read (Username|Password)|permission denied|invalid username|remote:.*not found' "$_ls_err" 2>/dev/null; then
+            echo "::warning::Could not resolve $owner_repo@$ref (permanent git failure; not retrying)." >&2
+            rm -f "$_ls_err"
+            break
+          fi
+          rm -f "$_ls_err"
           if [ "$attempt" -lt 3 ]; then
             sleep "$((attempt * 2))"
           fi
         done
+        unset _ls_err
         if [ -n "$out" ]; then
           # Prefer the peeled tag commit, then the tag, then the branch.
           sha="$(printf '%s\n' "$out" | awk -v want="refs/tags/$ref^{}" '$2 == want { print $1; exit }')"
@@ -292,7 +303,7 @@ sync_one_repo() {
   # Fail-closed repo_name charset guard: manifest-controlled but used in
   # clone_dir/git -C/cp paths, so reject path separators and traversal
   # before any filesystem use.
-  if [[ ! "$repo_name" =~ ^[A-Za-z0-9_.-]+$ ]] || [[ "$repo_name" == *".."* ]] || [[ "$repo_name" == *"/"* ]]; then
+  if [[ ! "$repo_name" =~ ^[A-Za-z0-9_.-]+$ ]] || [[ "$repo_name" == *".."* ]] || [[ "$repo_name" == *"/"* ]] || [[ "$repo_name" == "." ]]; then
     echo "::error::$org/$repo_name has an invalid repository name; refusing to sync." >&2
     return 1
   fi
@@ -390,17 +401,35 @@ sync_one_repo() {
   # repository-tunable, and a repo that configures Ruff via pyproject
   # [tool.ruff] must not gain a competing ruff.toml.
   sync_biome_config="$(jq -r --arg p "$profile" '.profiles[$p].sync_biome_config // false' "$manifest")" || return 1
-  if [ "$sync_biome_config" = "true" ] && [ ! -f "$clone_dir/biome.jsonc" ] && [ ! -f "$clone_dir/biome.json" ]; then
+  if [ "$sync_biome_config" = "true" ] &&
+    [ -z "$(find "$clone_dir" -maxdepth 2 \( -name 'biome.json' -o -name 'biome.jsonc' \) -not -path "$clone_dir/.git/*" 2>/dev/null)" ]; then
     cp "$root/templates/configs/biome.jsonc" "$clone_dir/biome.jsonc" || return 1
     echo "$repo_name: seeded biome.jsonc from templates/configs/biome.jsonc"
   fi
 
   sync_ruff_config="$(jq -r --arg p "$profile" '.profiles[$p].sync_ruff_config // false' "$manifest")" || return 1
-  if [ "$sync_ruff_config" = "true" ] && [ ! -f "$clone_dir/ruff.toml" ] && [ ! -f "$clone_dir/.ruff.toml" ] &&
-    ! grep -qE '\[tool\.ruff(\.|])' "$clone_dir/pyproject.toml" 2>/dev/null; then
+  # A missing pyproject.toml simply means Ruff is not configured there (seed
+  # below); an unreadable one is treated the same and seeding stays
+  # idempotent. Nested pyproject.toml files (maxdepth 2) count too, so a
+  # monorepo with Ruff configured in a subdirectory does not gain a
+  # competing root ruff.toml.
+  _ruff_configured=false
+  if [ -f "$clone_dir/ruff.toml" ] || [ -f "$clone_dir/.ruff.toml" ]; then
+    _ruff_configured=true
+  else
+    while IFS= read -r _pyproject; do
+      if grep -qE '\[tool\.ruff(\.|])' "$_pyproject" 2>/dev/null; then
+        _ruff_configured=true
+        break
+      fi
+    done < <(find "$clone_dir" -maxdepth 2 -name 'pyproject.toml' -not -path "$clone_dir/.git/*" 2>/dev/null)
+    unset _pyproject
+  fi
+  if [ "$sync_ruff_config" = "true" ] && [ "$_ruff_configured" = "false" ]; then
     cp "$root/templates/configs/ruff.toml" "$clone_dir/ruff.toml" || return 1
     echo "$repo_name: seeded ruff.toml from templates/configs/ruff.toml"
   fi
+  unset _ruff_configured
 
   # Seed the managed CodeRabbit config so automated org-sync PRs are excluded
   # from auto-review: CodeRabbit threads otherwise block the Tier 1
@@ -440,6 +469,8 @@ sync_one_repo() {
       fi
     elif [ ! -e "$harness_link" ]; then
       ln -s ../.agents/skills "$harness_link" || return 1
+    else
+      echo "::warning::$repo_name has a real file or directory at $harness_dir/skills; leaving it in place (cross-agent discovery for $harness_dir will not resolve to .agents/skills)." >&2
     fi
   done
 
@@ -501,13 +532,29 @@ sync_one_repo() {
     # Pin third-party action/workflow refs to full commit SHAs (the org
     # enforces sha_pinning_required: true; tag refs fail workflow startup).
     if ! pinned_count="$(pin_workflow_actions "$clone_dir")"; then
-      echo "::error::$full_repo has unpinned action refs; restoring workflow files and proceeding with safe files only." >&2
-      git -C "$clone_dir" checkout -- .github/workflows 2>/dev/null || true
-      git -C "$clone_dir" checkout -- .github/actionlint.yaml 2>/dev/null || true
-      git -C "$clone_dir" clean -f -q -- .github/workflows 2>/dev/null || true
-      git -C "$clone_dir" clean -f -q -- .github/actionlint.yaml 2>/dev/null || true
+      echo "::error::$full_repo has unpinned action refs; restoring affected workflow files and proceeding with safe files only." >&2
+      # Restore only workflow files that still contain unpinned
+      # third-party refs, so one disallowed action cannot discard caller
+      # refreshes and reusable-workflow SHA bumps in unrelated files.
+      # The filter mirrors pin_workflow_actions() skips: 40-hex pins,
+      # local/composite/container targets, and Heretek-AI/.github
+      # reusable refs (always SHA-pinned by the sed loop above) never
+      # count as unpinned.
+      for _wf in "$clone_dir"/.github/workflows/*.yml "$clone_dir"/.github/workflows/*.yaml; do
+        [ -f "$_wf" ] || continue
+        if grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' "$_wf" 2>/dev/null | tr -d "\"'" |
+          grep -vE '@[0-9a-f]{40}([[:space:]#]|$)' |
+          grep -vE 'uses:[[:space:]]*(\./|\$/|docker://)' |
+          grep -vE 'Heretek-AI/\.github' |
+          grep -qE '@'; then
+          _rel="${_wf#"$clone_dir"/}"
+          git -C "$clone_dir" checkout -- "$_rel" 2>/dev/null || true
+          git -C "$clone_dir" clean -f -q -- "$_rel" 2>/dev/null || true
+        fi
+      done
+      unset _wf _rel
       pinned_count=0
-      pin_note="- Action pinning FAILED (unpinned refs remain): workflow files are untouched in this PR; only safe files (Lefthook, skills, dotfiles) sync."
+      pin_note="- Action pinning FAILED (unpinned refs remain): affected workflow files are untouched in this PR; only safe files (Lefthook, skills, dotfiles) plus successfully-pinned workflows sync."
     fi
     if [ "$pinned_count" -gt 0 ]; then
       echo "$repo_name: pinned $pinned_count action ref(s)"
