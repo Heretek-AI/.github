@@ -358,7 +358,9 @@ only `hygiene.yml` (from `templates/workflows/hygiene.yml`) and `ocr.yml` (from
 `templates/workflows/ocr.yml`), then rewrites reusable-workflow pins only for
 repository entries with `actions_enabled == true` and `sync_workflows == true`.
 It does not copy `templates/workflows/triage.yml`. Installing triage in a
-repository is a deliberate, manual change.
+repository is a deliberate, manual change. Triage is one of ten opt-in callers
+documented in [`docs/opt-in-workflows.md`](opt-in-workflows.md); this page
+remains the canonical triage protocol.
 
 To install in a repository:
 

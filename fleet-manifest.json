@@ -9,14 +9,16 @@
       "lefthook_template": "templates/lefthook/bun-biome.yml",
       "sync_skills": true,
       "sync_actionlint_config": true,
-      "sync_editorconfig": true
+      "sync_editorconfig": true,
+      "sync_biome_config": true
     },
     "python-uv": {
       "description": "Python 3.12+ with uv, Ruff v0.17, and ty",
       "lefthook_template": "templates/lefthook/python-uv.yml",
       "sync_skills": true,
       "sync_actionlint_config": true,
-      "sync_editorconfig": true
+      "sync_editorconfig": true,
+      "sync_ruff_config": true
     },
     "node-zerodep": {
       "description": "Zero-dependency Node.js repositories using built-in node:test",

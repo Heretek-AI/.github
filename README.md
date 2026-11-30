@@ -18,11 +18,13 @@ GitHub automatically applies these files to any `Heretek-AI` repository that doe
 Every push to `main` that modifies `fleet-manifest.json`, `labels.json`, `skills/**`, `templates/**`, `.github/actionlint.yaml`, or reusable workflows triggers [`.github/workflows/fleet-sync.yml`](.github/workflows/fleet-sync.yml) (`scripts/sync-fleet.sh`), which:
 
 1. Syncs `labels.json` across all managed Tier 1 and Tier 2 repositories via `scripts/sync-labels.sh --update`.
-2. Copies the repository's stack-matched Lefthook v2 config (`templates/lefthook/<profile>.yml` -> `lefthook.yml`) and seeds `.editorconfig` if absent.
-3. Syncs the five canonical Agent Skills (`skills/*` -> `.agents/skills/*`) with cross-harness symlinks for OpenCode v2 (`.opencode/skills`), Claude Code (`.claude/skills`), and GitHub Copilot (`.github/skills`).
-4. For workflow-enabled repos, syncs `.github/actionlint.yaml`, bootstraps `hygiene.yml` / `ocr.yml` callers if absent, rewrites `Heretek-AI/.github/.github/workflows/<name>.yml@<sha>` references to the new `Heretek-AI/.github` commit SHA, and pins third-party `uses:` tags to full 40-char commit SHAs (the org enforces `sha_pinning_required`).
+2. Copies the repository's stack-matched Lefthook v2 config (`templates/lefthook/<profile>.yml` -> `lefthook.yml`); seeds `.editorconfig` (marker-gated: missing files are seeded, copies carrying the `Managed by Heretek-AI/.github fleet-sync` marker are refreshed, custom files are kept) and `.gitattributes` (`cpp-cmake`); and seeds the per-profile formatter config when the repo has none (`biome.jsonc` for `bun-biome`, `ruff.toml` for `python-uv` unless `[tool.ruff]` already configures Ruff).
+3. Syncs the five canonical Agent Skills (`skills/*` -> `.agents/skills/*`) with cross-harness symlinks for OpenCode v2 (`.opencode/skills`), Claude Code (`.claude/skills`), and GitHub Copilot (`.github/skills`), repairing symlinks that point anywhere else.
+4. For workflow-enabled repos, syncs `.github/actionlint.yaml`, bootstraps `hygiene.yml` / `ocr.yml` callers if absent, rewrites `Heretek-AI/.github/.github/workflows/<name>.yml@<sha>` references to the new `Heretek-AI/.github` commit SHA, and pins third-party `uses:` tags to full 40-char commit SHAs (the org enforces `sha_pinning_required`). If pinning fails, only workflow files are restored and the PR still carries the safe files — a pin failure never discards safe-file work.
 5. Opens or updates a single idempotent, DCO-signed pull request (`chore/sync-org-standards`) per repository. One repository's failure never aborts the run: each repo syncs in an isolated function and the loop continues with the rest.
 6. Repositories that track an upstream project set `sync_workflows: false` (currently `ProxmoxVE`); for them workflow sync and action pinning are skipped so upstream workflow files stay pristine, while labels, Lefthook, `.editorconfig`, and Agent Skills still sync. Upstream workflow findings there are accepted upstream risk, not org drift.
+
+The ten remaining caller templates (`triage`, `secrets`, `security-scan`, `sast-semgrep`, `code-quality`, `secfoo-audit`, `osv-scanner`, `scorecard`, `docs-lint`, `release-sbom`) are **opt-in**: sync-fleet never copies them, but keeps their pins current once installed. See [`docs/opt-in-workflows.md`](docs/opt-in-workflows.md) for per-workflow install instructions.
 
 ### Stack Profiles (`fleet-manifest.json` v2)
 
@@ -42,7 +44,7 @@ Every push to `main` that modifies `fleet-manifest.json`, `labels.json`, `skills
 | --- | --- |
 | `scripts/harden-org.sh` | Enforces the org security/Actions baseline, the Actions selected allowlist (`org-actions-allowlist.json`), the OIDC `sub` claim, the fleet code-security configuration, self-hosted runner scoping, and secret scoping |
 | `scripts/audit_org.py` | Weekly/on-demand governance drift auditor (`.github/workflows/org-drift-audit.yml`) |
-| `scripts/sync-fleet.sh` | Propagates labels, Lefthook v2, `.editorconfig`, Agent Skills, and reusable workflow pins, and pins third-party actions to full 40-char SHAs (`--dry-run`, `--repo`, `--tier`) |
+| `scripts/sync-fleet.sh` | Propagates labels, Lefthook v2, `.editorconfig`/`.gitattributes` (marker-gated), per-profile formatter configs (`biome.jsonc`, `ruff.toml`), Agent Skills, and reusable workflow pins, and pins third-party actions to full 40-char SHAs (`--dry-run`, `--repo`, `--tier`; empty filter values fail closed) |
 | `scripts/sync-rulesets.sh` | Reconciles existing Tier 1 default-branch and release-tag rulesets to zero-bypass, PR-only settings, adding the hygiene check only where the reusable workflow is invoked |
 | `scripts/sync-custom-properties.sh` | Defines and applies the `tier`, `stack_profile`, `security_critical`, and `managed_by` org custom properties from `fleet-manifest.json` |
 | `scripts/sync-repo-settings.sh` | Applies merge/sign-off defaults, Dependabot security updates and PVR on public repos, and immutable releases on Tier 1 repos plus `.github` |

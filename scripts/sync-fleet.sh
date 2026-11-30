@@ -23,7 +23,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --repo)
-      if [ $# -ge 2 ]; then
+      if [ $# -ge 2 ] && [ -n "${2:-}" ]; then
         filter_repo="${2:-}"
         shift 2
       else
@@ -32,7 +32,7 @@ while [ "$#" -gt 0 ]; do
       fi
       ;;
     --tier)
-      if [ $# -ge 2 ]; then
+      if [ $# -ge 2 ] && [ -n "${2:-}" ]; then
         filter_tier="${2:-}"
         shift 2
       else
@@ -49,7 +49,9 @@ done
 
 # Validate filters up front: --tier accepts only 1|2, and --repo must name a
 # repository present in fleet-manifest.json. Invalid filters fail fast with
-# usage instead of silently syncing nothing.
+# usage instead of silently syncing nothing. Empty values (--repo "" /
+# --tier "") are rejected by the parser above, so they can never fall through
+# to an unfiltered full-fleet run.
 if [ -n "$filter_tier" ] && [ "$filter_tier" != "1" ] && [ "$filter_tier" != "2" ]; then
   echo "usage: $0 [--dry-run] [--repo <repo-name>] [--tier <1|2>]" >&2
   echo "error: --tier must be 1 or 2 (got '$filter_tier')" >&2
@@ -226,21 +228,69 @@ sync_one_repo() {
   default_branch="$(git -C "$clone_dir" rev-parse --abbrev-ref HEAD)" || return 1
   git -C "$clone_dir" checkout -B "$sync_branch" || return 1
 
+  # Marker shared by every fleet-managed dotfile seed below (.editorconfig,
+  # .gitattributes, .coderabbit.yaml): a missing file is seeded, a file
+  # carrying the marker is refreshed, and a custom file without the marker
+  # is never overwritten.
+  fleet_marker="Managed by Heretek-AI/.github fleet-sync"
+  # Pin steps below may fail per-repository; when they do, only workflow
+  # files are restored so safe-file changes (Lefthook, skills, dotfiles)
+  # are still committed. Never `checkout -- .` here: that would discard
+  # safe-file work.
+  pin_note=""
+
   # 3. Copy stack-specific lefthook.yml
   lefthook_tpl="$(jq -r --arg p "$profile" '.profiles[$p].lefthook_template' "$manifest")" || return 1
   cp "$root/$lefthook_tpl" "$clone_dir/lefthook.yml" || return 1
 
-  # 4. Seed .editorconfig if missing
+  # 4. Seed .editorconfig (marker-gated: seed missing, refresh managed,
+  # keep custom). The legacy "Standardized EditorConfig" header counts as
+  # managed so previously seeded copies still refresh.
   sync_editorconfig="$(jq -r --arg p "$profile" '.profiles[$p].sync_editorconfig // false' "$manifest")" || return 1
-  if [ "$sync_editorconfig" = "true" ] && [ ! -f "$clone_dir/.editorconfig" ]; then
-    cp "$root/templates/configs/.editorconfig" "$clone_dir/.editorconfig" || return 1
+  if [ "$sync_editorconfig" = "true" ]; then
+    if [ ! -f "$clone_dir/.editorconfig" ]; then
+      cp "$root/templates/configs/.editorconfig" "$clone_dir/.editorconfig" || return 1
+      echo "$repo_name: seeded .editorconfig from templates/configs/.editorconfig"
+    elif grep -qF "$fleet_marker" "$clone_dir/.editorconfig" || grep -qF "Standardized EditorConfig" "$clone_dir/.editorconfig"; then
+      cp "$root/templates/configs/.editorconfig" "$clone_dir/.editorconfig" || return 1
+      echo "$repo_name: refreshed fleet-managed .editorconfig"
+    else
+      echo "::notice::$full_repo has a custom .editorconfig without the fleet-sync marker; leaving it unchanged."
+    fi
   fi
 
   # Native formatting gates compare checkout line endings against
   # .editorconfig; seed .gitattributes so Windows checkouts stay LF too.
+  # Marker-gated like .editorconfig (seed missing, refresh managed, keep
+  # custom).
   sync_gitattributes="$(jq -r --arg p "$profile" '.profiles[$p].sync_gitattributes // false' "$manifest")" || return 1
-  if [ "$sync_gitattributes" = "true" ] && [ ! -f "$clone_dir/.gitattributes" ]; then
-    cp "$root/templates/configs/.gitattributes" "$clone_dir/.gitattributes" || return 1
+  if [ "$sync_gitattributes" = "true" ]; then
+    if [ ! -f "$clone_dir/.gitattributes" ]; then
+      cp "$root/templates/configs/.gitattributes" "$clone_dir/.gitattributes" || return 1
+      echo "$repo_name: seeded .gitattributes from templates/configs/.gitattributes"
+    elif grep -qF "$fleet_marker" "$clone_dir/.gitattributes"; then
+      cp "$root/templates/configs/.gitattributes" "$clone_dir/.gitattributes" || return 1
+      echo "$repo_name: refreshed fleet-managed .gitattributes"
+    else
+      echo "::notice::$full_repo has a custom .gitattributes without the fleet-sync marker; leaving it unchanged."
+    fi
+  fi
+
+  # Seed the per-profile formatter config so local hooks and CI agree.
+  # Seed-if-missing only (never refreshed): formatter rules are
+  # repository-tunable, and a repo that configures Ruff via pyproject
+  # [tool.ruff] must not gain a competing ruff.toml.
+  sync_biome_config="$(jq -r --arg p "$profile" '.profiles[$p].sync_biome_config // false' "$manifest")" || return 1
+  if [ "$sync_biome_config" = "true" ] && [ ! -f "$clone_dir/biome.jsonc" ] && [ ! -f "$clone_dir/biome.json" ]; then
+    cp "$root/templates/configs/biome.jsonc" "$clone_dir/biome.jsonc" || return 1
+    echo "$repo_name: seeded biome.jsonc from templates/configs/biome.jsonc"
+  fi
+
+  sync_ruff_config="$(jq -r --arg p "$profile" '.profiles[$p].sync_ruff_config // false' "$manifest")" || return 1
+  if [ "$sync_ruff_config" = "true" ] && [ ! -f "$clone_dir/ruff.toml" ] && [ ! -f "$clone_dir/.ruff.toml" ] &&
+    ! grep -qF "[tool.ruff]" "$clone_dir/pyproject.toml" 2>/dev/null; then
+    cp "$root/templates/configs/ruff.toml" "$clone_dir/ruff.toml" || return 1
+    echo "$repo_name: seeded ruff.toml from templates/configs/ruff.toml"
   fi
 
   # Seed the managed CodeRabbit config so automated org-sync PRs are excluded
@@ -250,11 +300,10 @@ sync_one_repo() {
   # sync_workflows: false forks. The template sets inheritance: true so
   # organization defaults and UI overrides survive; a custom file without the
   # managed marker is never overwritten.
-  coderabbit_marker="Managed by Heretek-AI/.github fleet-sync"
   if [ ! -f "$clone_dir/.coderabbit.yaml" ]; then
     cp "$root/templates/configs/coderabbit.yaml" "$clone_dir/.coderabbit.yaml" || return 1
     echo "$repo_name: seeded .coderabbit.yaml from templates/configs/coderabbit.yaml"
-  elif grep -qF "$coderabbit_marker" "$clone_dir/.coderabbit.yaml"; then
+  elif grep -qF "$fleet_marker" "$clone_dir/.coderabbit.yaml"; then
     cp "$root/templates/configs/coderabbit.yaml" "$clone_dir/.coderabbit.yaml" || return 1
   else
     echo "::notice::$full_repo has a custom .coderabbit.yaml without the fleet-sync marker; leaving it unchanged."
@@ -269,11 +318,19 @@ sync_one_repo() {
     cp -R "$skill_dir" "$clone_dir/.agents/skills/$skill_name" || return 1
   done
 
-  # Ensure cross-agent discovery symlinks (.opencode/skills, .claude/skills, .github/skills)
+  # Ensure cross-agent discovery symlinks (.opencode/skills, .claude/skills,
+  # .github/skills). A symlink pointing anywhere else (including a
+  # dangling one) is repaired; a real file or directory is never touched.
   for harness_dir in .opencode .claude .github; do
     mkdir -p "$clone_dir/$harness_dir" || return 1
-    if [ ! -e "$clone_dir/$harness_dir/skills" ] && [ ! -L "$clone_dir/$harness_dir/skills" ]; then
-      ln -s ../.agents/skills "$clone_dir/$harness_dir/skills" || return 1
+    harness_link="$clone_dir/$harness_dir/skills"
+    if [ -L "$harness_link" ]; then
+      if [ "$(readlink "$harness_link")" != "../.agents/skills" ]; then
+        ln -sfn ../.agents/skills "$harness_link" || return 1
+        echo "$repo_name: repaired $harness_dir/skills symlink"
+      fi
+    elif [ ! -e "$harness_link" ]; then
+      ln -s ../.agents/skills "$harness_link" || return 1
     fi
   done
 
@@ -285,7 +342,7 @@ sync_one_repo() {
   # `.agents/`, `/.agents/`, and `.agents` spellings.
   if [ -f "$clone_dir/.gitignore" ] &&
     grep -qE '^[[:space:]]*/?\.agents/?[[:space:]]*$' "$clone_dir/.gitignore" &&
-    ! grep -qF '!.agents/' "$clone_dir/.gitignore"; then
+    ! grep -qE '^[[:space:]]*!/?\.agents/?[[:space:]]*$' "$clone_dir/.gitignore"; then
     printf '\n# Fleet-managed Agent Skills are tracked\n!.agents/\n' >>"$clone_dir/.gitignore" || return 1
   fi
 
@@ -335,9 +392,11 @@ sync_one_repo() {
     # Pin third-party action/workflow refs to full commit SHAs (the org
     # enforces sha_pinning_required: true; tag refs fail workflow startup).
     if ! pinned_count="$(pin_workflow_actions "$clone_dir")"; then
-      echo "::error::$full_repo has unpinned action refs; skipping PR." >&2
-      git -C "$clone_dir" checkout -- . 2>/dev/null || rm -rf "$clone_dir"
-      return 0
+      echo "::error::$full_repo has unpinned action refs; restoring workflow files and proceeding with safe files only." >&2
+      git -C "$clone_dir" checkout -- .github/workflows .github/actionlint.yaml 2>/dev/null || true
+      git -C "$clone_dir" clean -f -q -- .github/workflows .github/actionlint.yaml 2>/dev/null || true
+      pinned_count=0
+      pin_note="- Action pinning FAILED (unpinned refs remain): workflow files are untouched in this PR; only safe files (Lefthook, skills, dotfiles) sync."
     fi
     if [ "$pinned_count" -gt 0 ]; then
       echo "$repo_name: pinned $pinned_count action ref(s)"
@@ -399,11 +458,13 @@ sync_one_repo() {
 Automated organization standardization sync from \`Heretek-AI/.github@${source_sha}\` (tier: \`${tier}\`, profile: \`${profile}\`).
 
 - Updates \`lefthook.yml\` to the \`${profile}\` Lefthook v2 job profile
-- Seeds \`.editorconfig\` if absent
+- Seeds \`.editorconfig\` (missing) or refreshes it (fleet-managed marker; custom files kept)
+- Seeds \`biome.jsonc\` (\`bun-biome\`) / \`ruff.toml\` (\`python-uv\`) when the repo has no formatter config
 - Seeds \`.coderabbit.yaml\` with \`inheritance: true\` and the \`chore(org-sync)\` title keyword so org-sync PRs are excluded from CodeRabbit auto-review (custom files without the managed marker are left alone)
 - Syncs shared Agent Skills under \`.agents/skills/\` (with \`.opencode/skills\`, \`.claude/skills\`, and \`.github/skills\` discovery symlinks)
 - Ensures baseline \`hygiene.yml\` / \`ocr.yml\` callers and bumps reusable workflow pins (\`Heretek-AI/.github/.github/workflows/*\`) to \`${source_sha}\` (skipped when the repository sets \`sync_workflows: false\`)
 - Pins third-party action and reusable-workflow \`uses:\` refs to full-length commit SHAs (org \`sha_pinning_required\`)
+${pin_note}
 
 ## Evidence
 
