@@ -188,7 +188,7 @@ Notes:
 | --- | --- | --- |
 | `needs triage` | `d29922` | New issue or pull request awaiting its first triage pass |
 | `needs repro` | `bf8700` | Waiting on a minimal reproduction from the reporter |
-| `needs-human` | `cf222e` | Maintainer attention signal, not an enforced gate: the sweep can still demote a `needs repro` issue that carries it, and `apply` does not check it before reconciling other labels |
+| `needs-human` | `cf222e` | Human attention requested; automation treats this as a signal, not a halt. The sweep can still demote a `needs repro` issue that carries it, and `apply` does not check it before reconciling other labels |
 | `priority/p0` | `69164e` | Drop everything: outage or security impact |
 | `priority/p1` | `972070` | Next up: important, a workaround may exist |
 | `priority/p2` | `ca2b95` | Normal queue: scheduled work |
@@ -211,7 +211,8 @@ Reconciliation rules:
 - `needs-human` is **one-way**: automation may add it (a verdict with
   `suspectedInjection: true` also adds it) and never removes it.
 - A `null` `state` or `priority` means "no opinion": those labels are left
-  untouched, so a verdict with no opinion cannot silently de-queue an issue. An
+  untouched, so a verdict with no opinion cannot silently de-queue an issue. The
+  production structured-output schema permits these two fields to be null. An
   empty `areas` array is still an opinion (no area labels).
 - The allowed label set is a constant in `apply.js`; it is never discovered from
   the API, so a verdict cannot invent or target an arbitrary label.
@@ -245,8 +246,9 @@ Reconciliation rules:
   silently disabling the pin; when the pin is omitted entirely, only
   `user.type == "Bot"` is required.
 - Evidence text is neutralised before rendering: HTML escaped, `@` mentions
-  broken, Unicode bidi/zero-width characters stripped, markdown heading, link
-  and image syntax escaped.
+  broken, common Unicode bidi/zero-width characters stripped, and markdown
+  heading, link and image syntax escaped. Some Unicode tag, variation-selector
+  and filler code points remain a known limitation.
 - All scans are bounded. Tracker search is best-effort and capped at 20 results;
   it makes no ordering promise. If search misses or fails, the fallback scans up
   to 500 open issues newest-first (`sort=updated&direction=desc`).
@@ -281,10 +283,12 @@ It never closes anything.
   `needs repro` label period, starting at the most recent `labeled` event for that
   label—not the age of the issue itself. A remove-and-reapply sequence starts a
   new period at the newer label event. Only when the timeline is unavailable may
-  the code fall back conservatively to `updated_at` (then `created_at` if no valid
-  update timestamp exists). A complete timeline with no label event, or a bounded
-  timeline whose budget ends before the event, leaves the age unknown and skips
-  demotion rather than guessing from `updated_at`. Once eligibility is
+  the code fall back conservatively to a valid `updated_at`; `created_at` is
+  never used as label-age evidence. A complete timeline with no label event, or a
+  capped timeline, leaves the age unknown and skips demotion. At exactly 1,000
+  events the collector makes one bounded page-11 probe: an empty page proves
+  completion, while a non-empty or failed probe is treated as capped. Once
+  eligibility is
   established for an inspected issue, `needs triage` is added first, then
   `needs repro` is removed, so the issue is never left without a state label.
 - The sweep **never closes an issue**. There is no close path in `sweep.js`.
@@ -300,12 +304,16 @@ Selection differs between the two halves:
   number, and pull requests are never selected.
 - The **items the agent reviews** come from `collectSweep`, which currently
   applies **no label filter**: it lists this repository's open issues
-  oldest-first (at most `max_items`, hard-capped at 25), drops pull requests, and
-  returns the rest as `items` whatever their labels. The daily sweep therefore
-  considers the oldest open issues rather than only `needs triage` ones, and an
-  unlabelled issue is a candidate like any other. Narrowing `collectSweep` to a
-  label filter is a follow-up; this document describes the behaviour that exists
-  today.
+  oldest-first, drops pull requests, and returns up to `max_items` real issues
+  (hard-capped at 25) whatever their labels. The raw scan is bounded at ten pages
+  of 100 rows. If that budget is exhausted before enough real issues are found,
+  evidence carries `scanCapped: true` and the workflow publishes `scan_capped`;
+  this is not a byte-budget truncation and does not block deterministic
+  demotion. A capped scan can therefore produce an empty review window even when
+  older pull requests fill the scanned rows. The daily sweep considers the oldest
+  open issues rather than only `needs triage` ones, and an unlabelled issue is a
+  candidate like any other. Narrowing `collectSweep` to a label filter is a
+  follow-up; this document describes the behaviour that exists today.
 
 ## LLM configuration
 
@@ -451,9 +459,10 @@ runtime requirement is Node 20+), uses `node:test` only, and touches no network.
 - **The concurrency group bounds fan-out, not spend.** The repository-wide
   `triage-${{ github.repository }}` group keeps at most one running plus one
   pending agent run, but it is not a spend cap: an attacker editing one issue in
-  a loop can keep the group saturated at roughly one run per run-duration — on
-  the order of three runs per hour at the 20-minute review timeout. Bound the
-  budget or restrict the trigger before enabling this across the fleet.
+  a loop can keep the group saturated at roughly one run per full workflow
+  duration. Three runs per hour is an upper-bound approximation based on the
+  20-minute review timeout; collect/apply overhead lowers the sustained rate.
+  Bound the budget or restrict the trigger before enabling this across the fleet.
 - **Fork pull requests get no agent verdict, but still get deterministic
   labels.** `anthropics/claude-code-action` defaults `allow_fork_prs` to `false`
   at the pinned v1.0.290, so for a `pull_request_target` opened from a fork the
@@ -464,6 +473,12 @@ runtime requirement is Node 20+), uses `node:test` only, and touches no network.
   requests can receive `area/*` labels from changed paths. An agent verdict
   becomes possible only when a maintainer reruns triage from a trusted context,
   such as a branch in the base repository.
+- **Deterministic PR labelling inspects at most 300 changed files.** A path
+  beyond that bounded API window cannot contribute an `area/*` label for that
+  run.
+- **Neutralisation is best-effort for invisible Unicode.** Common bidi and
+  zero-width characters are stripped, but some Unicode tag, variation-selector
+  and filler code points can survive into the bot-authored comment.
 - **`issue_comment` has no PR head ref in its payload.** The caller's
   `chore(org-sync)` title prefix is an early filter only; other titles trigger
   the reusable workflow's API-derived `head.ref` guard. The guard skips a
