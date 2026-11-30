@@ -40,7 +40,7 @@ jobs:
             echo "::notice::ORG_SYNC_TOKEN organization secret is not set; running in dry-run mode (GITHUB_TOKEN cannot PATCH repo settings)."
             echo "dry_run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "dry_run=${{ inputs.dry_run || 'false' }}" >> "$GITHUB_OUTPUT"
+            echo "dry_run=${{ inputs.dry_run }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Sync repository security and hygiene settings
@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           args=()
-          if [ "$DRY_RUN" = "true" ]; then
+          if [ "${DRY_RUN:-true}" = "true" ]; then
             args+=(--dry-run)
           fi
           if [ -n "$TARGET_REPO" ]; then

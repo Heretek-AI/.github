@@ -234,8 +234,20 @@ _wf_has_unpinned_refs() {
 # snapshot line N always corresponds to worktree line N, and
 # successfully-pinned lines in the same file are kept.
 _wf_restore_from_snapshot() {
-  local _dst="$1" _src="$2" _merged="" _n=0 _line
+  local _dst="$1" _src="$2" _merged="" _n=0 _line _src_lines _dst_lines
   _merged="$(mktemp "${TMPDIR:-/tmp}/wf-merge-XXXXXX")" || return 1
+  # Fail closed on line-count divergence: pinning and the sed bumps are
+  # strictly line-preserving, so any mismatch means the snapshot no longer
+  # corresponds to this file and a per-line merge would corrupt it. (awk NR
+  # counts logical lines, so a missing trailing newline cannot false-positive
+  # the way wc -l would.)
+  _src_lines="$(awk 'END{print NR}' "$_src")"
+  _dst_lines="$(awk 'END{print NR}' "$_dst")"
+  if [ "$_src_lines" != "$_dst_lines" ]; then
+    echo "::error::pre-pin snapshot line count ($_src_lines) differs from workflow file ($_dst_lines); refusing to merge to avoid corrupting it." >&2
+    rm -f "$_merged"
+    return 1
+  fi
   while IFS= read -r _line || [ -n "$_line" ]; do
     _n=$((_n + 1))
     if printf '%s\n' "$_line" | _wf_unpinned_refs; then
@@ -574,14 +586,23 @@ sync_one_repo() {
 
   # Repositories commonly ignore .agents/ (local agent state). Fleet skills are
   # tracked source, so ensure the synced skills are not effectively ignored.
-  # git check-ignore evaluates the ignore stack in order, so appending the
-  # negation last always flips the effective status to unignored — which also
-  # makes re-syncs zero-diff (an unignored tree is never appended to again).
-  # Order-based matcher bugs (a later re-ignore, a negation shadowed by a
-  # later rule) cannot occur: the effective status is what is tested.
+  # git check-ignore evaluates the ignore stack in order. The `!.agents/`
+  # negation re-includes the directory itself, but an ignore rule that
+  # excludes the *contents* (`.agents/*`, `.agents/**`) still leaves
+  # `.agents/skills` ignored — so `!.agents/**` is appended alongside it.
+  # Growth is bounded: once our block is the tail of the file, a still-
+  # ignored status means a later rule the fleet cannot satisfy, so warn
+  # instead of appending again.
   if [ -f "$clone_dir/.gitignore" ] &&
     git -C "$clone_dir" check-ignore -q '.agents/skills' 2>/dev/null; then
-    printf '\n# Fleet-managed Agent Skills are tracked\n!.agents/\n' >>"$clone_dir/.gitignore" || return 1
+    if [ "$(grep -v '^[[:space:]]*$' "$clone_dir/.gitignore" 2>/dev/null | tail -n 1)" = '!.agents/**' ]; then
+      echo "::warning::$full_repo ignores .agents/skills even with fleet negations present; skills are force-added to the PR, but review the ignore rules." >&2
+    else
+      printf '\n# Fleet-managed Agent Skills are tracked\n!.agents/\n!.agents/**\n' >>"$clone_dir/.gitignore" || return 1
+      if git -C "$clone_dir" check-ignore -q '.agents/skills' 2>/dev/null; then
+        echo "::warning::$full_repo ignores .agents/skills even after adding fleet negations; skills are force-added to the PR, but review the ignore rules." >&2
+      fi
+    fi
   fi
 
   # 6. For workflow-enabled repos (unless sync_workflows is false), sync
