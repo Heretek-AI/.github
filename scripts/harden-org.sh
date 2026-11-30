@@ -83,11 +83,27 @@ else
 fi
 
 # 2. Enforce Actions permissions: allowed_actions=selected + sha_pinning_required=true
+# Source of truth: org-actions-allowlist.json. The PUT below replaces the live
+# selected-actions list exactly, so missing patterns (e.g. the publishers used
+# by docs-lint, secrets, osv-scanner-reusable, and release-sbom) are added and
+# stale patterns (e.g. errata-ai/vale-action, superseded by vale-cli/vale-action)
+# are removed in the same call. The post-sync verification GETs the live list
+# and diffs it against the file; scripts/audit_org.py independently fails
+# closed on any remaining drift.
 echo "--- 2. GitHub Actions permissions & allowlist ---"
 allowlist_payload="$(jq -c '{github_owned_allowed, verified_allowed, patterns_allowed}' "$allowlist")"
 if [ "$dry_run" = true ]; then
   echo "[dry-run] Would set enabled_repositories=all, allowed_actions=selected, sha_pinning_required=true"
   echo "[dry-run] Would apply $(jq '.patterns_allowed | length' "$allowlist") patterns from org-actions-allowlist.json"
+  if live_allowlist="$(gh api "/orgs/$org/actions/permissions/selected-actions" 2>/dev/null)"; then
+    # Verification only: a malformed live payload must degrade to a warning,
+    # never abort the hardening run (sections below still apply).
+    jq -n --argjson want "$allowlist_payload" --argjson got "$live_allowlist" \
+      '{dry_run_allowlist_drift: {missing_from_live: ($want.patterns_allowed - $got.patterns_allowed), unexpected_in_live: ($got.patterns_allowed - $want.patterns_allowed)}}' ||
+      echo "::warning::Could not parse live selected-actions for dry-run drift preview."
+  else
+    echo "[dry-run] Could not read live selected-actions (offline or no auth); drift preview skipped."
+  fi
 else
   gh api -X PUT "/orgs/$org/actions/permissions" \
     -f enabled_repositories=all \
@@ -97,6 +113,27 @@ else
     -H "Accept: application/vnd.github+json" \
     --input - <<<"$allowlist_payload"
   echo "Enabled allowed_actions=selected, sha_pinning_required=true, and synced org-actions-allowlist.json."
+  # Post-sync verification only: every jq step degrades to a warning so a
+  # malformed live payload can never abort the run after settings were
+  # applied (sections 3+ must still execute).
+  if live_allowlist="$(gh api "/orgs/$org/actions/permissions/selected-actions" 2>/dev/null)"; then
+    if want_canonical="$(jq -c -S '{github_owned_allowed, verified_allowed, patterns_allowed: (.patterns_allowed | sort)}' "$allowlist")" &&
+      got_canonical="$(jq -c -S '{github_owned_allowed, verified_allowed, patterns_allowed: (.patterns_allowed | sort)}' <<<"$live_allowlist")"; then
+      if [ "$want_canonical" = "$got_canonical" ]; then
+        echo "Verified live Actions allowlist matches org-actions-allowlist.json ($(jq '.patterns_allowed | length' "$allowlist") patterns)."
+      else
+        echo "::warning::Live Actions allowlist still differs from org-actions-allowlist.json after sync:"
+        jq -n --argjson want "$want_canonical" --argjson got "$got_canonical" \
+          '{missing_from_live: ($want.patterns_allowed - $got.patterns_allowed), unexpected_in_live: ($got.patterns_allowed - $want.patterns_allowed)}' ||
+          echo "::warning::Could not render allowlist drift details."
+      fi
+      if jq -e '.patterns_allowed | index("errata-ai/vale-action@*")' <<<"$live_allowlist" >/dev/null 2>&1; then
+        echo "::warning::Stale pattern errata-ai/vale-action@* still present live; it was superseded by vale-cli/vale-action."
+      fi
+    else
+      echo "::warning::Could not parse allowlist payloads for post-sync verification; convergence unverified (see audit_org.py drift check)."
+    fi
+  fi
 fi
 
 # 3. Enforce read-only GITHUB_TOKEN, no PR approval, all_external_contributors

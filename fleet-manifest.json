@@ -2,20 +2,23 @@
   "schema_version": 2,
   "organization": "Heretek-AI",
   "sync_branch": "chore/sync-org-standards",
+  "_exception_design": "ProxmoxVE sets sync_workflows:false (upstream-tracking fork with an `Upstream files untouched` guard). scripts/sync-fleet.sh therefore skips BOTH reusable-workflow sync and third-party action pinning for it — never force workflow sync there. Labels, Lefthook, .editorconfig, .coderabbit.yaml, Agent Skills, and .gitignore still sync. Upstream workflow findings on ProxmoxVE (e.g. pull_request_target, App-token permissions) are accepted upstream risk, not org drift.",
   "profiles": {
     "bun-biome": {
       "description": "Bun workspaces/projects with Biome v2.5 and TypeScript",
       "lefthook_template": "templates/lefthook/bun-biome.yml",
       "sync_skills": true,
       "sync_actionlint_config": true,
-      "sync_editorconfig": true
+      "sync_editorconfig": true,
+      "sync_biome_config": true
     },
     "python-uv": {
       "description": "Python 3.12+ with uv, Ruff v0.17, and ty",
       "lefthook_template": "templates/lefthook/python-uv.yml",
       "sync_skills": true,
       "sync_actionlint_config": true,
-      "sync_editorconfig": true
+      "sync_editorconfig": true,
+      "sync_ruff_config": true
     },
     "node-zerodep": {
       "description": "Zero-dependency Node.js repositories using built-in node:test",
@@ -202,5 +205,6 @@
       "actions_enabled": true
     }
   ],
-  "archive_candidates": []
+  "archive_candidates": [],
+  "_forks_design": "OmniRoute and openrig are active upstream forks listed under forks[] (heretek-control-core is a reference fork with actions_enabled:false). scripts/sync-fleet.sh NEVER file-syncs forks[] entries: its main loop iterates .repositories[] only, so fork working trees and upstream workflow files are never touched. Forks receive org custom properties only (tier=fork, stack_profile=none, security_critical=false, managed_by=manual via scripts/sync-custom-properties.sh), which keeps them visible in inventory without touching upstream history. File sync to a fork requires an explicit opt-in (a repositories[] entry or a dedicated opt-in flag), never a default. See docs/organization-governance.md section 3 and the FORKS comment in scripts/sync-fleet.sh."
 }

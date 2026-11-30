@@ -25,7 +25,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --repo)
-      if [ $# -ge 2 ]; then
+      if [ $# -ge 2 ] && [ -n "${2:-}" ]; then
         filter_repo="${2:-}"
         shift 2
       else
