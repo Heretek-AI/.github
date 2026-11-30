@@ -2,8 +2,9 @@
   "schema_version": 1,
   "github_owned_allowed": true,
   "verified_allowed": true,
-  "_note": "vale-cli/vale-action (official Vale action) replaces errata-ai/vale-action; advisory scanners below are SARIF-only and non-blocking (R2/R5).",
+  "_note": "vale-cli/vale-action (official Vale action) replaces errata-ai/vale-action; advisory scanners below are SARIF-only and non-blocking (R2/R5). Release SBOM (attest/cosign) is release-only with id-token:write (R3); secrets scanners are advisory gitleaks+trufflehog only (R4).",
   "patterns_allowed": [
+    "actions/attest-build-provenance@*",
     "Homebrew/actions/*",
     "SonarSource/sonarqube-scan-action@*",
     "alibaba/open-code-review@*",
@@ -20,6 +21,7 @@
     "docker/metadata-action@*",
     "docker/setup-buildx-action@*",
     "docker/setup-qemu-action@*",
+    "gitleaks/gitleaks-action@*",
     "google/osv-scanner-action@*",
     "grafana/setup-k6-action@*",
     "ilammy/msvc-dev-cmd@*",
@@ -32,8 +34,10 @@
     "peter-evans/dockerhub-description@*",
     "peter-evans/repository-dispatch@*",
     "reactivecircus/android-emulator-runner@*",
+    "sigstore/cosign-installer@*",
     "softprops/action-gh-release@*",
     "step-security/harden-runner@*",
+    "trufflesecurity/trufflehog@*",
     "trunk-io/analytics-uploader@*",
     "vale-cli/vale-action@*"
   ]
