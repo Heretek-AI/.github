@@ -541,6 +541,19 @@ sync_one_repo() {
   fi
   unset _ruff_configured
 
+  # Seed standardized rumdl (Markdown) and typos (spell check) configs when
+  # the profile opts in and the repo has no existing config (seed-if-missing).
+  sync_rumdl_config="$(jq -r --arg p "$profile" '.profiles[$p].sync_rumdl_config // false' "$manifest")" || return 1
+  if [ "$sync_rumdl_config" = "true" ] && [ ! -f "$clone_dir/.rumdl.toml" ] && [ ! -f "$clone_dir/rumdl.toml" ]; then
+    cp "$root/templates/configs/rumdl.toml" "$clone_dir/.rumdl.toml" || return 1
+    echo "$repo_name: seeded .rumdl.toml from templates/configs/rumdl.toml"
+  fi
+  sync_typos_config="$(jq -r --arg p "$profile" '.profiles[$p].sync_typos_config // false' "$manifest")" || return 1
+  if [ "$sync_typos_config" = "true" ] && [ ! -f "$clone_dir/typos.toml" ] && [ ! -f "$clone_dir/_typos.toml" ]; then
+    cp "$root/templates/configs/typos.toml" "$clone_dir/typos.toml" || return 1
+    echo "$repo_name: seeded typos.toml from templates/configs/typos.toml"
+  fi
+
   # Seed the managed CodeRabbit config so automated org-sync PRs are excluded
   # from auto-review: CodeRabbit threads otherwise block the Tier 1
   # required_review_thread_resolution gate. This is a repo-local config file,
@@ -602,6 +615,40 @@ sync_one_repo() {
       if git -C "$clone_dir" check-ignore -q '.agents/skills' 2>/dev/null; then
         echo "::warning::$full_repo ignores .agents/skills even after adding fleet negations; skills are force-added to the PR, but review the ignore rules." >&2
       fi
+    fi
+  fi
+
+  # 5b. Sync Claude Code hooks (.claude/hooks/*.sh) and stack-matched .claude/settings.json
+  # Marker-gated like .editorconfig/.coderabbit.yaml: seed if missing, refresh if
+  # carrying the fleet-sync marker, leave custom non-managed files untouched.
+  # Never touch .claude/settings.local.json (ensure it is gitignored).
+  sync_claude_hooks="$(jq -r --arg p "$profile" '.profiles[$p].sync_claude_hooks // false' "$manifest")" || return 1
+  if [ "$sync_claude_hooks" = "true" ]; then
+    claude_tpl="$(jq -r --arg p "$profile" '.profiles[$p].claude_settings_template // empty' "$manifest")" || return 1
+    if [[ ! "$claude_tpl" =~ ^templates/claude/settings/[A-Za-z0-9_.-]+\.json$ ]] || [[ "$claude_tpl" == *".."* ]]; then
+      echo "::error::$full_repo has an invalid claude_settings_template ($claude_tpl); refusing to sync." >&2
+      return 1
+    fi
+    mkdir -p "$clone_dir/.claude/hooks" || return 1
+    for hook_src in "$root"/templates/claude/hooks/*.sh; do
+      [ -f "$hook_src" ] || continue
+      hook_dst="$clone_dir/.claude/hooks/$(basename "$hook_src")"
+      cp "$hook_src" "$hook_dst" || return 1
+      chmod +x "$hook_dst" || return 1
+    done
+    if [ ! -f "$clone_dir/.claude/settings.json" ]; then
+      cp "$root/$claude_tpl" "$clone_dir/.claude/settings.json" || return 1
+      echo "$repo_name: seeded .claude/settings.json from $claude_tpl"
+    elif grep -qF "Managed by Heretek-AI/.github fleet-sync" "$clone_dir/.claude/settings.json"; then
+      cp "$root/$claude_tpl" "$clone_dir/.claude/settings.json" || return 1
+      echo "$repo_name: refreshed fleet-managed .claude/settings.json"
+    else
+      echo "::notice::$full_repo has a custom .claude/settings.json without the fleet-sync marker; leaving it unchanged."
+    fi
+    # Ensure .claude/settings.local.json is gitignored without clobbering existing rules
+    if [ -f "$clone_dir/.gitignore" ] &&
+      ! git -C "$clone_dir" check-ignore -q '.claude/settings.local.json' 2>/dev/null; then
+      printf '\n# Local Claude Code overrides (never synced by fleet-sync)\n.claude/settings.local.json\n' >>"$clone_dir/.gitignore" || return 1
     fi
   fi
 
@@ -767,7 +814,7 @@ sync_one_repo() {
   git -C "$clone_dir" add -A || return 1
   # .agents/ is often ignored; force-add the synced skills and harness links so
   # the PR actually carries them.
-  git -C "$clone_dir" add -f .agents .opencode/skills .claude/skills .github/skills 2>/dev/null || true
+  git -C "$clone_dir" add -f .agents .opencode/skills .claude/skills .claude/settings.json .claude/hooks .github/skills 2>/dev/null || true
   git -C "$clone_dir" commit --signoff -m "chore(org-sync): propagate Heretek-AI/.github@$short_sha standards" || return 1
   if ! remote_out="$(git -C "$clone_dir" ls-remote --heads origin "$sync_branch" 2>/dev/null)"; then
     echo "::warning::Could not ls-remote $sync_branch for $full_repo; skipping push to avoid clobbering remote." >&2
@@ -796,6 +843,7 @@ Automated organization standardization sync from \`Heretek-AI/.github@${source_s
 - Seeds \`biome.jsonc\` (\`bun-biome\`) / \`ruff.toml\` (\`python-uv\`) when the repo has no formatter config
 - Seeds \`.coderabbit.yaml\` with \`inheritance: true\` and the \`chore(org-sync)\` title keyword so org-sync PRs are excluded from CodeRabbit auto-review (custom files without the managed marker are left alone)
 - Syncs shared Agent Skills under \`.agents/skills/\` (with \`.opencode/skills\`, \`.claude/skills\`, and \`.github/skills\` discovery symlinks)
+- Syncs Claude Code hooks (\`.claude/hooks/*.sh\` + marker-gated \`.claude/settings.json\`; \`.claude/settings.local.json\` is never touched)
 - Ensures baseline \`hygiene.yml\` / \`ocr.yml\` callers and bumps reusable workflow pins (\`Heretek-AI/.github/.github/workflows/*\`) to \`${source_sha}\` (skipped when the repository sets \`sync_workflows: false\`)
 - Pins third-party action and reusable-workflow \`uses:\` refs to full-length commit SHAs (org \`sha_pinning_required\`)
 ${pin_note}

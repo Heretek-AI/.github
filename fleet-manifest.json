@@ -10,7 +10,11 @@
       "sync_skills": true,
       "sync_actionlint_config": true,
       "sync_editorconfig": true,
-      "sync_biome_config": true
+      "sync_biome_config": true,
+      "claude_settings_template": "templates/claude/settings/bun-biome.json",
+      "sync_claude_hooks": true,
+      "sync_rumdl_config": true,
+      "sync_typos_config": true
     },
     "python-uv": {
       "description": "Python 3.12+ with uv, Ruff v0.17, and ty",
@@ -18,21 +22,33 @@
       "sync_skills": true,
       "sync_actionlint_config": true,
       "sync_editorconfig": true,
-      "sync_ruff_config": true
+      "sync_ruff_config": true,
+      "claude_settings_template": "templates/claude/settings/python-uv.json",
+      "sync_claude_hooks": true,
+      "sync_rumdl_config": true,
+      "sync_typos_config": true
     },
     "node-zerodep": {
       "description": "Zero-dependency Node.js repositories using built-in node:test",
       "lefthook_template": "templates/lefthook/node-zerodep.yml",
       "sync_skills": true,
       "sync_actionlint_config": true,
-      "sync_editorconfig": true
+      "sync_editorconfig": true,
+      "claude_settings_template": "templates/claude/settings/node-zerodep.json",
+      "sync_claude_hooks": true,
+      "sync_rumdl_config": true,
+      "sync_typos_config": true
     },
     "rust-cargo": {
       "description": "Rust projects with cargo fmt, clippy, and cargo test",
       "lefthook_template": "templates/lefthook/rust-cargo.yml",
       "sync_skills": true,
       "sync_actionlint_config": true,
-      "sync_editorconfig": true
+      "sync_editorconfig": true,
+      "claude_settings_template": "templates/claude/settings/rust-cargo.json",
+      "sync_claude_hooks": true,
+      "sync_rumdl_config": true,
+      "sync_typos_config": true
     },
     "cpp-cmake": {
       "description": "Native C++ / CMake projects with clang-format",
@@ -40,21 +56,33 @@
       "sync_skills": true,
       "sync_actionlint_config": true,
       "sync_editorconfig": true,
-      "sync_gitattributes": true
+      "sync_gitattributes": true,
+      "claude_settings_template": "templates/claude/settings/cpp-cmake.json",
+      "sync_claude_hooks": true,
+      "sync_rumdl_config": true,
+      "sync_typos_config": true
     },
     "godot-gdscript": {
       "description": "Godot / GDScript repositories with gdlint and gdformat",
       "lefthook_template": "templates/lefthook/godot-gdscript.yml",
       "sync_skills": true,
       "sync_actionlint_config": true,
-      "sync_editorconfig": true
+      "sync_editorconfig": true,
+      "claude_settings_template": "templates/claude/settings/godot-gdscript.json",
+      "sync_claude_hooks": true,
+      "sync_rumdl_config": true,
+      "sync_typos_config": true
     },
     "universal": {
       "description": "Universal hygiene, shellcheck, JSON, and workflow security hooks",
       "lefthook_template": "templates/lefthook/universal.yml",
       "sync_skills": true,
       "sync_actionlint_config": true,
-      "sync_editorconfig": true
+      "sync_editorconfig": true,
+      "claude_settings_template": "templates/claude/settings/universal.json",
+      "sync_claude_hooks": true,
+      "sync_rumdl_config": true,
+      "sync_typos_config": true
     }
   },
   "repositories": [

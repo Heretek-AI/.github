@@ -50,10 +50,14 @@ jobs:
               and (if has("sync_workflows") then (.sync_workflows | type == "boolean") else true end)
             )
           ' fleet-manifest.json
-          # Ensure every referenced lefthook template exists on disk
+          # Ensure every referenced lefthook and claude settings template exists on disk
           while IFS= read -r tpl; do
             test -f "$tpl"
           done < <(jq -r '.profiles[].lefthook_template' fleet-manifest.json)
+          while IFS= read -r tpl; do
+            [ -z "$tpl" ] && continue
+            test -f "$tpl"
+          done < <(jq -r '.profiles[].claude_settings_template // empty' fleet-manifest.json)
 
       - name: Validate org-actions-allowlist.json
         run: |
@@ -68,15 +72,16 @@ jobs:
       - name: Validate JSON templates
         run: |
           jq -e '.schema_version == 1 and (.profiles | type == "object") and (.profiles[.default_profile] | type == "object")' llm-profiles.json >/dev/null
-          for f in templates/rulesets/*.json; do
+          for f in templates/rulesets/*.json templates/claude/settings/*.json; do
             [ -f "$f" ] && jq empty "$f"
           done
+          python3 -c "import tomllib; [tomllib.load(open(f,'rb')) for f in ['templates/configs/rumdl.toml','templates/configs/typos.toml']]"
 
       - name: Validate Agent Skills (SKILL.md)
         run: bash scripts/validate-skills.sh
 
-      - name: ShellCheck scripts
-        run: shellcheck scripts/*.sh
+      - name: ShellCheck scripts and Claude hooks
+        run: shellcheck scripts/*.sh templates/claude/hooks/*.sh
 
       - name: Python syntax check
         run: python3 -m py_compile scripts/*.py

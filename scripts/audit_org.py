@@ -161,6 +161,25 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
     for key in ("repositories", "forks", "archive_candidates"):
         if not isinstance(manifest.get(key), list):
             raise TypeError(f"fleet-manifest.json is invalid: `{key}` must be a list")
+    for pname, pcfg in manifest["profiles"].items():
+        if not isinstance(pcfg, dict):
+            raise TypeError(
+                f"fleet-manifest.json is invalid: profile `{pname}` must be an object"
+            )
+        claude_tpl = pcfg.get("claude_settings_template")
+        if claude_tpl is not None and not (ROOT / claude_tpl).is_file():
+            raise ValueError(
+                f"fleet-manifest.json is invalid: profile `{pname}` references missing `{claude_tpl}`"
+            )
+        for _flag, _tpl in (
+            ("sync_rumdl_config", "templates/configs/rumdl.toml"),
+            ("sync_typos_config", "templates/configs/typos.toml"),
+        ):
+            if pcfg.get(_flag) is True and not (ROOT / _tpl).is_file():
+                raise ValueError(
+                    f"fleet-manifest.json is invalid: profile `{pname}` enables `{_flag}` "
+                    f"but `{_tpl}` is missing"
+                )
     return manifest
 
 
@@ -1410,7 +1429,9 @@ def audit_org(manifest: dict[str, Any]) -> dict[str, Any]:
         "org secret `ORG_SYNC_TOKEN`",
         findings,
     )
-    if sync_meta is not None and (not isinstance(sync_meta, dict) or sync_meta.get("visibility") != "selected"):
+    if sync_meta is not None and (
+        not isinstance(sync_meta, dict) or sync_meta.get("visibility") != "selected"
+    ):
         findings["p0_security"].append(
             "`ORG_SYNC_TOKEN` visibility is not `selected` "
             f"(expected `selected` -> `{org}/.github` only)"
