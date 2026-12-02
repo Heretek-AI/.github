@@ -12,7 +12,7 @@ sync-fleet keeps its reusable-workflow pin current on later syncs. Each
 template ships with an `OPT-IN` header comment and a deliberately unresolvable
 pin — an all-zero placeholder SHA (`@0000...`), or (triage only) a pre-merge
 `main` SHA that predates the reusable workflow so a caller left on it cannot
-resolve. This page covers all ten;
+resolve. This page covers all eleven;
 `triage` additionally has full protocol documentation in
 [`docs/triage.md`](triage.md).
 
@@ -40,6 +40,7 @@ resolve. This page covers all ten;
 | `security-scan.yml` | `.github/workflows/security-scan.yml` | None (uses `GITHUB_TOKEN` + SARIF) | Deterministic Trivy filesystem scan (`vuln,misconfig,secret`) with SARIF upload to code scanning. |
 | `sast-semgrep.yml` | `.github/workflows/sast-semgrep.yml` | None by default | Deterministic Semgrep CE multi-language SAST with SARIF upload. Supports custom rule packs (e.g. `0xdea/semgrep-rules` for C/C++ repos). |
 | `code-quality.yml` | `.github/workflows/code-quality.yml` | None | Deterministic `aislop` scan catching AI-agent anti-patterns with zero runtime LLM usage. |
+| `dead-code-and-deps.yml` | `.github/workflows/dead-code-and-deps.yml` | None (uses `GITHUB_TOKEN` + optional SARIF) | Deterministic dead-code and dependency-hygiene scan across stacks (`deptry` + `skylos` for Python, `fallow` for JS/TS, `cargo-machete` + `cargo-deny` for Rust), advisory by default. |
 | `secfoo-audit.yml` | `.github/workflows/secfoo-audit.yml` | Org `LLM_*` variables/secrets (`LLM_API_KEY` / `OCR_LLM_TOKEN`) readable by the repo | Manual (`workflow_dispatch`) or scheduled BYOK AI security audit with SARIF upload. Excludes fork PRs and `chore/sync-org-standards` PRs. |
 | `osv-scanner.yml` | `.github/workflows/osv-scanner-reusable.yml` | None (uses `GITHUB_TOKEN` + SARIF) | Google OSV-Scanner dependency vulnerability scan with SARIF upload. Weekly schedule plus push/PR. |
 | `scorecard.yml` | `.github/workflows/scorecard.yml` | None (uses `GITHUB_TOKEN` + SARIF) | OpenSSF Scorecard supply-chain health scan with SARIF upload. |

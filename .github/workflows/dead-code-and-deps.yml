@@ -1,0 +1,228 @@
+name: Dead Code & Dependency Hygiene
+
+# Reusable deterministic dead-code and dependency-hygiene scan across stacks:
+#   - Python: deptry (unused/missing/transitive deps) + skylos (dead code, SARIF)
+#   - JS/TS:  fallow (dead code, unused deps, duplication, complexity)
+#   - Rust:   cargo-machete (unused deps) + cargo-deny (advisories/licenses/bans)
+#
+# Advisory (non-blocking) by default while calibrating across the fleet.
+# Zero new third-party GitHub Actions required: uses SHA-pinned setup-uv,
+# pre-installed npx, and SHA-pinned codeql-action/upload-sarif.
+#
+# Call it from a repository:
+#
+#   jobs:
+#     dead-code-and-deps:
+#       uses: Heretek-AI/.github/.github/workflows/dead-code-and-deps.yml@<commit sha> # main
+#       with:
+#         stack: auto
+#         blocking: false
+
+on:
+  workflow_call:
+    inputs:
+      stack:
+        description: Stack to scan (auto, python, js-ts, rust, all).
+        type: string
+        default: "auto"
+      target:
+        description: Path to scan relative to the repository root.
+        type: string
+        default: "."
+      upload_sarif:
+        description: Upload Skylos SARIF findings to GitHub Security / Code Scanning.
+        type: boolean
+        default: true
+      blocking:
+        description: Fail the job when findings are reported (false = advisory warning only).
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  detect:
+    name: Detect stacks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run_python: ${{ steps.detect.outputs.run_python }}
+      run_jsts: ${{ steps.detect.outputs.run_jsts }}
+      run_rust: ${{ steps.detect.outputs.run_rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine stacks to scan
+        id: detect
+        env:
+          STACK_INPUT: ${{ inputs.stack }}
+        run: |
+          set -euo pipefail
+          run_python=false
+          run_jsts=false
+          run_rust=false
+          case "$STACK_INPUT" in
+            python) run_python=true ;;
+            js-ts) run_jsts=true ;;
+            rust) run_rust=true ;;
+            all)
+              run_python=true
+              run_jsts=true
+              run_rust=true
+              ;;
+            auto)
+              [ -f pyproject.toml ] && run_python=true
+              [ -f package.json ] && run_jsts=true
+              [ -f Cargo.toml ] && run_rust=true
+              ;;
+            *)
+              echo "::error::Unsupported stack '$STACK_INPUT' (expected auto, python, js-ts, rust, or all)."
+              exit 1
+              ;;
+          esac
+          {
+            echo "run_python=$run_python"
+            echo "run_jsts=$run_jsts"
+            echo "run_rust=$run_rust"
+          } >>"$GITHUB_OUTPUT"
+
+  python-hygiene:
+    name: Python dead code & deps (deptry + skylos)
+    needs: detect
+    if: needs.detect.outputs.run_python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Run deptry dependency hygiene scan
+        id: deptry
+        continue-on-error: ${{ !inputs.blocking }}
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          uvx --no-build "deptry@0.25.1" "$SCAN_TARGET"
+
+      - name: Emit advisory warning on deptry findings
+        if: steps.deptry.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::deptry reported Python dependency hygiene findings (advisory mode)."
+
+      - name: Run skylos dead-code scan
+        id: skylos
+        continue-on-error: ${{ !inputs.blocking }}
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          uvx --no-build "skylos@4.47.0" "$SCAN_TARGET" --format sarif > skylos-results.sarif
+
+      - name: Upload Skylos SARIF to GitHub Security
+        if: always() && inputs.upload_sarif && hashFiles('skylos-results.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-action v4.39.5 / codeql-bundle-v2.27.6
+        with:
+          sarif_file: skylos-results.sarif
+          category: skylos-dead-code
+
+      - name: Emit advisory warning on skylos findings
+        if: steps.skylos.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::skylos reported Python dead-code findings (advisory mode)."
+
+  jsts-hygiene:
+    name: JS/TS dead code & health (fallow)
+    needs: detect
+    if: needs.detect.outputs.run_jsts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run fallow codebase intelligence scan
+        id: fallow
+        continue-on-error: ${{ !inputs.blocking }}
+        run: |
+          set -euo pipefail
+          npx --yes "fallow@3.50.0" health --score
+
+      - name: Emit advisory warning on fallow findings
+        if: steps.fallow.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::fallow reported JS/TS dead-code or complexity findings (advisory mode)."
+
+  rust-hygiene:
+    name: Rust unused deps & policy (cargo-machete + cargo-deny)
+    needs: detect
+    if: needs.detect.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-machete and cargo-deny
+        # Requires a Rust toolchain on the runner (present on ubuntu-latest).
+        # Network access is needed to install the crates; allow ~15 min.
+        run: |
+          set -euo pipefail
+          cargo install --locked cargo-machete cargo-deny
+
+      - name: Run cargo-machete
+        id: machete
+        continue-on-error: ${{ !inputs.blocking }}
+        run: |
+          set -euo pipefail
+          cargo machete
+
+      - name: Emit advisory warning on cargo-machete findings
+        if: steps.machete.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::cargo-machete reported unused Rust dependencies (advisory mode)."
+
+      - name: Run cargo-deny
+        id: deny
+        continue-on-error: ${{ !inputs.blocking }}
+        run: |
+          set -euo pipefail
+          cargo deny check
+
+      - name: Emit advisory warning on cargo-deny findings
+        if: steps.deny.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::cargo-deny reported Rust advisory/license findings (advisory mode)."

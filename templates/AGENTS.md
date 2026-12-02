@@ -12,7 +12,7 @@ Delete these comments, and any section with nothing to say.
 Back every claim about behavior with something executed or read: test output,
 command output, a file and line. State what was not run.
 
-## Agent Skills & Local Hooks
+## Agent Skills, Claude Code Hooks & Local Hooks
 
 - Shared organization skills live in `.agents/skills/` (symlinked to `.opencode/skills/`, `.claude/skills/`, and `.github/skills/`):
   - `evidence-pr`: pre-PR verification and evidence formatting
@@ -20,7 +20,8 @@ command output, a file and line. State what was not run.
   - `cross-repo-contract-check`: protocol and fixture verification across repositories
   - `adversarial-claim-check`: disposable worktree verification and invariant sabotage testing
   - `security-review`: structured threat-model-first security review
-- Run `lefthook install` after cloning and `lefthook run pre-commit` before committing.
+- **Claude Code Hooks (`.claude/settings.json` + `.claude/hooks/*.sh`):** Managed by `Heretek-AI/.github` fleet-sync. Enforces `PreToolUse` guards against destructive shell/git commands and edits to `.env`/key/fleet-managed files, runs fast `PostToolUse` single-file formatting/linting, and runs a lightweight `Stop` diff-hygiene check. Put personal overrides in `.claude/settings.local.json` (gitignored).
+- **Lefthook v2 (`lefthook.yml`):** Run `lefthook install` after cloning and `lefthook run pre-commit` before committing. Heavy dead-code, dependency-hygiene, and test checks run on `pre-push`. Put local overrides in `lefthook-local.yml`.
 
 ## Organization Standards (`Heretek-AI/.github`)
 
@@ -28,6 +29,7 @@ command output, a file and line. State what was not run.
 - **LLM configuration:** Use org-level `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_OPENCODE_MODEL`, `LLM_PROTOCOL`, and `LLM_API_KEY` (never hardcode endpoints/models or add per-repo LLM secrets).
 - **Optional self-hosted CI (`stx-halo`):** Heavy builds may opt in via `Heretek-AI/.github/.github/workflows/resolve-runner.yml` (enforces fork-PR trust gate + automatic fallback to `ubuntu-latest`). Never target `self-hosted` directly without the trust gate.
 - **OpenCodeReview:** Provided via `Heretek-AI/.github/.github/workflows/ocr-review.yml` (non-blocking; invoke manually with `/open-code-review` on a PR comment).
+- **Opt-in quality & dead-code CI:** Repositories can opt into `Heretek-AI/.github/.github/workflows/dead-code-and-deps.yml` (`deptry` + `skylos`, `fallow`, `cargo-machete` + `cargo-deny`) and `code-quality.yml` (`aislop`) per `docs/opt-in-workflows.md`.
 
 ## Canonical surfaces
 
@@ -49,8 +51,9 @@ one that spends money, the one that needs a secret.
 
 | Invariant | Where |
 | --- | --- |
-| No machine-local paths in tracked files | `lefthook.yml` (`no-local-paths`), `.github/workflows/hygiene.yml` |
+| No machine-local paths in tracked files | `lefthook.yml` (`no-local-paths`), `.github/workflows/hygiene.yml`, `.claude/hooks/stop-verify-gate.sh` |
 | Workflow security (`zizmor` clean, SHA-pinned) | `.github/workflows/hygiene.yml` (`audit_workflows: true`) |
+| Destructive command & secret-file protection in Claude Code | `.claude/hooks/pre-bash-guard.sh`, `.claude/hooks/pre-edit-guard.sh` |
 
 ## Workflow
 

@@ -1,7 +1,8 @@
 name: Hygiene
 
 # Reusable check: tracked files must not contain machine-local paths, and
-# workflows must pass static security checks when enabled.
+# workflows must pass static security checks when enabled. Optional spell-check
+# via crate-ci/typos (advisory by default when enabled).
 #
 # Call it from a repository:
 #
@@ -10,6 +11,7 @@ name: Hygiene
 #       uses: Heretek-AI/.github/.github/workflows/hygiene.yml@<commit sha> # main
 #       with:
 #         audit_workflows: true
+#         check_typos: false
 #         exclude: |
 #           path/to/recorded-evidence
 
@@ -25,6 +27,10 @@ on:
           .omo
       audit_workflows:
         description: Run zizmor against .github/workflows/ in a companion job.
+        type: boolean
+        default: false
+      check_typos:
+        description: Run crate-ci/typos source spell check in a companion advisory job.
         type: boolean
         default: false
 
@@ -86,3 +92,26 @@ jobs:
         run: uvx --no-build "zizmor@1.33.1" --format=github --min-severity high .
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  source-typos:
+    name: Source spell check (typos)
+    if: inputs.check_typos
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Run typos spell check
+        id: typos
+        continue-on-error: true
+        run: uvx --no-build "typos@1.52.2"
+
+      - name: Emit advisory warning on typos findings
+        if: steps.typos.outcome == 'failure'
+        run: |
+          echo "::warning::typos reported source spelling findings (advisory mode; review job logs)."
