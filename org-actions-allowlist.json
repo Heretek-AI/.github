@@ -33,6 +33,7 @@
     "oven-sh/setup-bun@*",
     "peter-evans/dockerhub-description@*",
     "peter-evans/repository-dispatch@*",
+    "qltysh/qlty-action@*",
     "reactivecircus/android-emulator-runner@*",
     "sigstore/cosign-installer@*",
     "softprops/action-gh-release@*",

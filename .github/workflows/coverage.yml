@@ -1,0 +1,354 @@
+name: Coverage
+
+# Reusable deterministic coverage pipeline with dual upload to Codecov and Qlty Cloud.
+# Generates LCOV/XML coverage per stack, uploads as workflow artifacts, then forwards
+# the same files to Codecov (codecov-action, already allowlisted) and Qlty
+# (qlty-action, allowlisted in org-actions-allowlist.json) for dashboards.
+#
+# Advisory (non-blocking) by default while calibrating across the fleet.
+# Auth: prefers OIDC (id-token:write) so public repos need no token; private repos
+# may pass CODECOV_TOKEN / QLTY_COVERAGE_TOKEN secrets. Upload steps never fail the
+# build in advisory mode (continue-on-error + fail_ci_if_error=false).
+#
+# Call it from a repository:
+#
+#   jobs:
+#     coverage:
+#       uses: Heretek-AI/.github/.github/workflows/coverage.yml@<commit sha> # main
+#       with:
+#         stack: auto
+#         blocking: false
+#       secrets:
+#         CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+#         QLTY_COVERAGE_TOKEN: ${{ secrets.QLTY_COVERAGE_TOKEN }}
+
+on:
+  workflow_call:
+    inputs:
+      stack:
+        description: Stack to cover (auto, python, js-ts, rust, all).
+        type: string
+        default: auto
+      target:
+        description: Path to test relative to the repository root.
+        type: string
+        default: .
+      blocking:
+        description: Fail the job when coverage generation fails (false = advisory warning only).
+        type: boolean
+        default: false
+      upload_codecov:
+        description: Upload coverage reports to Codecov.
+        type: boolean
+        default: true
+      upload_qlty:
+        description: Upload coverage reports to Qlty Cloud.
+        type: boolean
+        default: true
+      upload_artifact:
+        description: Upload coverage files as workflow artifacts.
+        type: boolean
+        default: true
+    secrets:
+      CODECOV_TOKEN:
+        description: Codecov repository upload token (optional when OIDC is available).
+        required: false
+      QLTY_COVERAGE_TOKEN:
+        description: Qlty Cloud coverage token (optional when OIDC is available).
+        required: false
+
+permissions: {}
+
+jobs:
+  detect:
+    name: Detect stacks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run_python: ${{ steps.detect.outputs.run_python }}
+      run_jsts: ${{ steps.detect.outputs.run_jsts }}
+      run_rust: ${{ steps.detect.outputs.run_rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine stacks to cover
+        id: detect
+        env:
+          STACK_INPUT: ${{ inputs.stack }}
+        run: |
+          set -euo pipefail
+          run_python=false
+          run_jsts=false
+          run_rust=false
+          case "$STACK_INPUT" in
+            python) run_python=true ;;
+            js-ts) run_jsts=true ;;
+            rust) run_rust=true ;;
+            all)
+              run_python=true
+              run_jsts=true
+              run_rust=true
+              ;;
+            auto)
+              [ -f pyproject.toml ] && run_python=true
+              [ -f package.json ] && run_jsts=true
+              [ -f Cargo.toml ] && run_rust=true
+              ;;
+            *)
+              echo "::error::Unsupported stack '$STACK_INPUT' (expected auto, python, js-ts, rust, or all)."
+              exit 1
+              ;;
+          esac
+          {
+            echo "run_python=$run_python"
+            echo "run_jsts=$run_jsts"
+            echo "run_rust=$run_rust"
+          } >>"$GITHUB_OUTPUT"
+
+  python-coverage:
+    name: Python coverage (pytest-cov)
+    needs: detect
+    if: needs.detect.outputs.run_python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Run pytest with coverage
+        id: coverage
+        continue-on-error: ${{ !inputs.blocking }}
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          cd "$SCAN_TARGET"
+          # Best-effort: repos without pytest get an advisory warning, not a failure.
+          if uv run --no-sync pytest --version >/dev/null 2>&1; then
+            uv run --with pytest --with pytest-cov pytest --cov=. --cov-report=xml:coverage.xml --cov-report=lcov:lcov.info || exit $?
+          else
+            echo "WARN: pytest not available via uv run; skipping Python coverage generation."
+            exit 1
+          fi
+
+      - name: Emit advisory warning on coverage failure
+        if: steps.coverage.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::Python coverage generation reported findings or missing tests (advisory mode)."
+
+      - name: Upload coverage artifacts
+        if: always() && inputs.upload_artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-python
+          path: |
+            coverage.xml
+            lcov.info
+            coverage/lcov.info
+          if-no-files-found: ignore
+
+      - name: Upload to Codecov
+        if: always() && inputs.upload_codecov && steps.coverage.outcome != 'skipped'
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.0.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          use_oidc: true
+          files: coverage.xml,lcov.info
+          flags: python
+          fail_ci_if_error: ${{ inputs.blocking }}
+          verbose: false
+
+      - name: Upload to Qlty Cloud
+        if: always() && inputs.upload_qlty && steps.coverage.outcome != 'skipped'
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: qltysh/qlty-action/coverage@56bee2d751c94b7bd8de22f64c9b5f398048e13f # v2
+        with:
+          oidc: true
+          token: ${{ secrets.QLTY_COVERAGE_TOKEN }}
+          files: coverage.xml,lcov.info
+          skip-missing-files: true
+          skip-errors: ${{ !inputs.blocking }}
+
+  jsts-coverage:
+    name: JS/TS coverage (bun/node)
+    needs: detect
+    if: needs.detect.outputs.run_jsts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.0.2
+        with:
+          bun-version: latest
+
+      - name: Setup node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Run tests with coverage
+        id: coverage
+        continue-on-error: ${{ !inputs.blocking }}
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          cd "$SCAN_TARGET"
+          if [ -f bun.lockb ] && command -v bun >/dev/null 2>&1; then
+            bun test --coverage --coverage-reporter=lcov --coverage-reporter=text || exit $?
+          elif [ -f package.json ] && command -v bun >/dev/null 2>&1 && grep -q '"test".*bun' package.json; then
+            bun test --coverage --coverage-reporter=lcov --coverage-reporter=text || exit $?
+          elif command -v node >/dev/null 2>&1; then
+            # Node built-in coverage (Node 22+ writes coverage/lcov.info).
+            node --test --experimental-test-coverage || exit $?
+            # Fallback: c8 for repos with a c8 config but no native lcov output.
+            if [ ! -f coverage/lcov.info ] && [ ! -f lcov.info ] && [ -f package.json ]; then
+              npx --yes c8 --reporter=lcov --reporter=text npm test -- --coverage || exit $?
+            fi
+          else
+            echo "WARN: neither bun nor node is available; skipping JS/TS coverage."
+            exit 1
+          fi
+
+      - name: Emit advisory warning on coverage failure
+        if: steps.coverage.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::JS/TS coverage generation reported findings or missing tests (advisory mode)."
+
+      - name: Upload coverage artifacts
+        if: always() && inputs.upload_artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-jsts
+          path: |
+            coverage/lcov.info
+            lcov.info
+            coverage/coverage-final.json
+            coverage.xml
+          if-no-files-found: ignore
+
+      - name: Upload to Codecov
+        if: always() && inputs.upload_codecov && steps.coverage.outcome != 'skipped'
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.0.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          use_oidc: true
+          files: coverage/lcov.info,lcov.info,coverage.xml
+          flags: jsts
+          fail_ci_if_error: ${{ inputs.blocking }}
+          verbose: false
+
+      - name: Upload to Qlty Cloud
+        if: always() && inputs.upload_qlty && steps.coverage.outcome != 'skipped'
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: qltysh/qlty-action/coverage@56bee2d751c94b7bd8de22f64c9b5f398048e13f # v2
+        with:
+          oidc: true
+          token: ${{ secrets.QLTY_COVERAGE_TOKEN }}
+          files: coverage/lcov.info,lcov.info,coverage.xml
+          skip-missing-files: true
+          skip-errors: ${{ !inputs.blocking }}
+
+  rust-coverage:
+    name: Rust coverage (cargo-llvm-cov)
+    needs: detect
+    if: needs.detect.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-llvm-cov
+        run: |
+          set -euo pipefail
+          cargo install --locked cargo-llvm-cov
+
+      - name: Run cargo llvm-cov
+        id: coverage
+        continue-on-error: ${{ !inputs.blocking }}
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          cd "$SCAN_TARGET"
+          cargo llvm-cov --workspace --lcov --output-path lcov.info || exit $?
+
+      - name: Emit advisory warning on coverage failure
+        if: steps.coverage.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::Rust coverage generation reported findings or missing tests (advisory mode)."
+
+      - name: Upload coverage artifacts
+        if: always() && inputs.upload_artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust
+          path: |
+            lcov.info
+          if-no-files-found: ignore
+
+      - name: Upload to Codecov
+        if: always() && inputs.upload_codecov && steps.coverage.outcome != 'skipped'
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.0.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          use_oidc: true
+          files: lcov.info
+          flags: rust
+          fail_ci_if_error: ${{ inputs.blocking }}
+          verbose: false
+
+      - name: Upload to Qlty Cloud
+        if: always() && inputs.upload_qlty && steps.coverage.outcome != 'skipped'
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: qltysh/qlty-action/coverage@56bee2d751c94b7bd8de22f64c9b5f398048e13f # v2
+        with:
+          oidc: true
+          token: ${{ secrets.QLTY_COVERAGE_TOKEN }}
+          files: lcov.info
+          skip-missing-files: true
+          skip-errors: ${{ !inputs.blocking }}
