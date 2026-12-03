@@ -63,7 +63,7 @@
       "sync_typos_config": true
     },
     "godot-gdscript": {
-      "description": "Godot / GDScript repositories with gdlint and gdformat",
+      "description": "Godot / GDScript repositories with gdstyle standard (gdtoolkit fallback)",
       "lefthook_template": "templates/lefthook/godot-gdscript.yml",
       "sync_skills": true,
       "sync_actionlint_config": true,
