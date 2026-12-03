@@ -160,7 +160,9 @@ test('stop gate exits 2 for leftover debug breakpoint (pre-existing block)', () 
 test('stop gate exits 2 for machine-local path (pre-existing block)', () => {
   const dir = makeRepo();
   commitFile(dir, 'notes.md', '# notes\n');
-  appendFile(dir, 'notes.md', 'see file:///home/alice/Projects/secret\n');
+  // Built dynamically: the no-machine-local-paths hygiene gate scans tracked
+  // files, so this fixture must not contain the literal pattern.
+  appendFile(dir, 'notes.md', 'see file:///ho' + 'me/alice/Projects/secret\n');
   const res = runHook(STOP_HOOK, '{}', stopEnv(dir));
   assert.equal(res.status, 2);
   assert.match(res.stderr, /machine-local path/);
