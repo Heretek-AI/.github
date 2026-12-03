@@ -140,8 +140,8 @@ jobs:
           set -euo pipefail
           cd "$SCAN_TARGET"
           # Best-effort: repos without pytest get an advisory warning, not a failure.
-          if uv run --no-sync pytest --version >/dev/null 2>&1; then
-            uv run --with pytest --with pytest-cov pytest --cov=. --cov-report=xml:coverage.xml --cov-report=lcov:lcov.info || exit $?
+          if uv run --no-sync --no-build --with "pytest==9.2.0" --with "pytest-cov==7.1.0" pytest --version >/dev/null 2>&1; then
+            uv run --no-sync --no-build --with "pytest==9.2.0" --with "pytest-cov==7.1.0" pytest --cov=. --cov-report=xml:coverage.xml --cov-report=lcov:lcov.info || exit $?
           else
             echo "WARN: pytest not available via uv run; skipping Python coverage generation."
             exit 1
@@ -151,6 +151,25 @@ jobs:
         if: steps.coverage.outcome == 'failure' && !inputs.blocking
         run: |
           echo "::warning::Python coverage generation reported findings or missing tests (advisory mode)."
+
+      - name: Normalize coverage paths to workspace root
+        if: always()
+        continue-on-error: true
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          # Coverage is generated inside $SCAN_TARGET (via cd), but uploads run
+          # at the workspace root. Copy reports up so a non-root target does
+          # not silently drop coverage (advisory uploads ignore missing files).
+          if [ "$SCAN_TARGET" != "." ]; then
+            for f in coverage.xml lcov.info coverage/lcov.info coverage/coverage-final.json; do
+              if [ -f "$SCAN_TARGET/$f" ] && [ ! -f "$f" ]; then
+                mkdir -p "$(dirname "$f")"
+                cp "$SCAN_TARGET/$f" "$f"
+              fi
+            done
+          fi
 
       - name: Upload coverage artifacts
         if: always() && inputs.upload_artifact
@@ -209,7 +228,7 @@ jobs:
       - name: Setup bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.0.2
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       - name: Setup node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -230,10 +249,19 @@ jobs:
             bun test --coverage --coverage-reporter=lcov --coverage-reporter=text || exit $?
           elif command -v node >/dev/null 2>&1; then
             # Node built-in coverage (Node 22+ writes coverage/lcov.info).
-            node --test --experimental-test-coverage || exit $?
+            # Run without `|| exit` so the c8 fallback below stays reachable
+            # when node --test fails (e.g. Jest/Vitest repos) or emits no lcov.
+            NODE_STATUS=0
+            node --test --experimental-test-coverage || NODE_STATUS=$?
             # Fallback: c8 for repos with a c8 config but no native lcov output.
             if [ ! -f coverage/lcov.info ] && [ ! -f lcov.info ] && [ -f package.json ]; then
-              npx --yes c8 --reporter=lcov --reporter=text npm test -- --coverage || exit $?
+              if npx --yes c8@12.0.0 --reporter=lcov --reporter=text npm test -- --coverage; then
+                NODE_STATUS=0
+              elif [ ! -f coverage/lcov.info ] && [ ! -f lcov.info ]; then
+                exit "$NODE_STATUS"
+              fi
+            elif [ "$NODE_STATUS" -ne 0 ]; then
+              exit "$NODE_STATUS"
             fi
           else
             echo "WARN: neither bun nor node is available; skipping JS/TS coverage."
@@ -244,6 +272,22 @@ jobs:
         if: steps.coverage.outcome == 'failure' && !inputs.blocking
         run: |
           echo "::warning::JS/TS coverage generation reported findings or missing tests (advisory mode)."
+
+      - name: Normalize coverage paths to workspace root
+        if: always()
+        continue-on-error: true
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [ "$SCAN_TARGET" != "." ]; then
+            for f in coverage.xml lcov.info coverage/lcov.info coverage/coverage-final.json; do
+              if [ -f "$SCAN_TARGET/$f" ] && [ ! -f "$f" ]; then
+                mkdir -p "$(dirname "$f")"
+                cp "$SCAN_TARGET/$f" "$f"
+              fi
+            done
+          fi
 
       - name: Upload coverage artifacts
         if: always() && inputs.upload_artifact
@@ -303,7 +347,7 @@ jobs:
       - name: Install cargo-llvm-cov
         run: |
           set -euo pipefail
-          cargo install --locked cargo-llvm-cov
+          cargo install --locked cargo-llvm-cov --version 0.9.3
 
       - name: Run cargo llvm-cov
         id: coverage
@@ -319,6 +363,21 @@ jobs:
         if: steps.coverage.outcome == 'failure' && !inputs.blocking
         run: |
           echo "::warning::Rust coverage generation reported findings or missing tests (advisory mode)."
+
+      - name: Normalize coverage paths to workspace root
+        if: always()
+        continue-on-error: true
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [ "$SCAN_TARGET" != "." ]; then
+            for f in lcov.info; do
+              if [ -f "$SCAN_TARGET/$f" ] && [ ! -f "$f" ]; then
+                cp "$SCAN_TARGET/$f" "$f"
+              fi
+            done
+          fi
 
       - name: Upload coverage artifacts
         if: always() && inputs.upload_artifact
