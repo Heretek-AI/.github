@@ -71,4 +71,11 @@ if printf '%s' "$cmd" | grep -Eq '(curl|wget)[[:space:]].*\|[[:space:]]*(ba|z|da
   block "Piping remote downloads directly to a shell ('curl|sh') is prohibited."
 fi
 
+# 6. Privileged PR merges bypassing branch protection and required reviews.
+# (Deliberately no resolveReviewThread justification detection: too fragile.)
+if printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)' &&
+  printf '%s' "$cmd" | grep -Eq '(^|[[:space:]])--admin([[:space:]=]|$)'; then
+  block "'gh pr merge --admin' bypasses required reviews and branch protection and is prohibited."
+fi
+
 exit 0
