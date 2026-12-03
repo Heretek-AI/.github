@@ -46,6 +46,7 @@ if command -v gh >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
     pr_number="$(timeout 5 gh pr view --json number --jq '.number' 2>/dev/null)" || exit 0
     case "$pr_number" in
       '' | null | *[!0-9]*) exit 0 ;;
+      *) : ;;
     esac
     repo_full="$(timeout 5 gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>/dev/null)" || exit 0
     case "$repo_full" in
@@ -57,7 +58,7 @@ if command -v gh >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
     # shellcheck disable=SC2016 # GraphQL $variables are expanded by gh, not the shell.
     threads_query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved isOutdated path line comments(first:1){nodes{author{login} body url}}}}}}}'
     threads_json="$(timeout 5 gh api graphql -F owner="$owner" -F name="$name" -F number="$pr_number" -f query="$threads_query" 2>/dev/null)" || exit 0
-    [ -n "$threads_json" ] || exit 0
+    [[ -n "$threads_json" ]] || exit 0
     if command -v jq >/dev/null 2>&1; then
       unresolved="$(printf '%s' "$threads_json" | jq '[.data.repository.pullRequest.reviewThreads.nodes[]? | select(.isResolved == false)] | length' 2>/dev/null)" || exit 0
     elif command -v python3 >/dev/null 2>&1; then
@@ -72,6 +73,7 @@ except Exception:
     fi
     case "$unresolved" in
       '' | *[!0-9]* | 0) exit 0 ;;
+      *) : ;;
     esac
     echo "REMINDER (advisory, non-blocking) from Heretek-AI stop-verify-gate: PR #${pr_number} has ${unresolved} unresolved review thread(s); Tier 1 requires review-thread resolution before merge." >&2
   ) || true
@@ -123,18 +125,19 @@ if command -v timeout >/dev/null 2>&1; then
     case "$rel" in
       *.gd) gd_files+=("$rel") ;;
       *.js | *.ts | *.jsx | *.tsx | *.mjs | *.cjs) js_files+=("$rel") ;;
+      *) : ;;
     esac
   done
-  if [ "${#gd_files[@]}" -gt 0 ] && command -v gdstyle >/dev/null 2>&1; then
+  if [[ "${#gd_files[@]}" -gt 0 ]] && command -v gdstyle >/dev/null 2>&1; then
     gd_out="$(cd "$project_dir" && timeout 8 gdstyle check -- "${gd_files[@]}" 2>&1 | head -20)" || true
     if printf '%s' "$gd_out" | grep -Eq '[0-9]+:[0-9]+ (warning|error)'; then
       echo "REMINDER (advisory, non-blocking) from Heretek-AI stop-verify-gate: gdstyle reported findings in changed GDScript files (first 20 lines):" >&2 || true
       printf '%s\n' "$gd_out" >&2 || true
     fi
   fi
-  if [ "${#js_files[@]}" -gt 0 ] && command -v fallow >/dev/null 2>&1; then
+  if [[ "${#js_files[@]}" -gt 0 ]] && command -v fallow >/dev/null 2>&1; then
     fallow_tmp="$(mktemp 2>/dev/null)" || fallow_tmp=""
-    if [ -n "$fallow_tmp" ]; then
+    if [[ -n "$fallow_tmp" ]]; then
       if (cd "$project_dir" && timeout 8 fallow dead-code --no-cache --changed-since HEAD >"$fallow_tmp" 2>&1); then
         : # clean: stay silent
       else
