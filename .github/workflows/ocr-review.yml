@@ -28,6 +28,11 @@ on:
         type: string
         required: false
         default: "low"
+      route_categories:
+        description: "Comma-separated OCR categories routed to summary (e.g. style,documentation); empty disables"
+        type: string
+        required: false
+        default: ""
     secrets:
       LLM_API_KEY:
         required: false
@@ -35,7 +40,7 @@ on:
         required: false
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: write
 
 jobs:
@@ -97,7 +102,7 @@ jobs:
         id: run-ocr
         if: steps.check-secret.outputs.present == 'true'
         continue-on-error: true
-        uses: alibaba/open-code-review@d4f568f71d3a9d5c5ec972791b1509e40cd31ad1 # main
+        uses: alibaba/open-code-review@e3142916961c8c74e5dfcf2b83090ef9bc9deac6 # main
         with:
           llm_url: ${{ vars.LLM_BASE_URL || vars.OCR_LLM_URL }}
           llm_auth_token: ${{ secrets.LLM_API_KEY || secrets.OCR_LLM_TOKEN }}
@@ -108,6 +113,14 @@ jobs:
           checkpoint_range: 'true'
           effort: ${{ inputs.effort }}
           route_severity_below: ${{ inputs.route_severity_below }}
+          route_categories: ${{ inputs.route_categories }}
+          # resolve_outdated 'true' auto-resolves the action's own outdated
+          # inline threads. Requires contents: write above (GitHub gates the
+          # resolve mutation on repository write, not pull-requests scope).
+          resolve_outdated: 'true'
+          # upload_artifacts 'true' publishes the raw machine-readable
+          # ocr-result.json plus ocr-stderr.log as workflow artifacts.
+          upload_artifacts: 'true'
           background: ${{ steps.pr-context.outputs.title || github.event.pull_request.title }}
           base_ref: ${{ steps.pr-context.outputs.base_ref }}
           head_sha: ${{ steps.pr-context.outputs.head_sha }}
