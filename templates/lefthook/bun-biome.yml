@@ -8,7 +8,7 @@
 #   * Export LEFTHOOK_STRICT=1 to turn every missing required tool into a hard failure.
 #     CI must set it, so a missing tool can never silently disable a gate.
 #   * An installed tool that fails always fails the job, except the checks explicitly
-#     documented below as advisory (fallow/tach/skylos/cargo-machete/cargo-deny/cppcheck on pre-push).
+#     documented below as advisory (fallow/tach/skylos/cargo-machete/cargo-deny/cppcheck/qlty on pre-push).
 min_version: 2.2.4
 
 pre-commit:
@@ -126,3 +126,16 @@ pre-push:
           exit 0
         fi
         fallow health --score || echo "WARN: fallow reported JS/TS health or dead-code findings (advisory)."
+
+    - name: qlty-check
+      run: |
+        if ! command -v qlty >/dev/null 2>&1; then
+          echo "WARN: qlty not installed; skipping Qlty lint."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        if [ ! -f .qlty/qlty.toml ]; then
+          echo "WARN: .qlty/qlty.toml not found; skipping Qlty check (run qlty init)."
+          exit 0
+        fi
+        qlty check --no-progress || echo "WARN: qlty reported lint findings (advisory)."
