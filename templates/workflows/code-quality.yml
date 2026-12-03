@@ -1,5 +1,7 @@
-# OPT-IN caller template -- scripts/sync-fleet.sh does NOT copy this file.
-# To install: copy to .github/workflows/code-quality.yml, pin `uses:
+# Caller template -- fleet-managed (scripts/sync-fleet.sh bootstraps and
+# refreshes it in every workflow-enabled repo except `sync_workflows: false`
+# mirrors; manual install only needed elsewhere).
+# To install manually: copy to .github/workflows/code-quality.yml, pin `uses:
 # Heretek-AI/.github/...` to the current Heretek-AI/.github main SHA
 # (full 40-hex, never a tag), and follow docs/opt-in-workflows.md.
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Propagate standardized Agent Skills, Lefthook v2 configs, .editorconfig,
-# .coderabbit.yaml, org-managed hygiene/OCR workflow callers, workflow/action
-# SHA pins, and labels from Heretek-AI/.github to target repositories via
-# idempotent DCO-signed PRs.
+# .coderabbit.yaml, org-managed hygiene/OCR/dead-code/quality workflow
+# callers, workflow/action SHA pins, and labels from Heretek-AI/.github to
+# target repositories via idempotent DCO-signed PRs.
 # Repositories that track an upstream project can set `sync_workflows: false`
 # in fleet-manifest.json to keep upstream workflow files untouched.
 #
@@ -658,13 +658,14 @@ sync_one_repo() {
     mkdir -p "$clone_dir/.github/workflows" || return 1
     cp "$root/.github/actionlint.yaml" "$clone_dir/.github/actionlint.yaml" || return 1
 
-    # Refresh hygiene.yml / ocr.yml when the caller is missing or still uses
-    # an insecure pattern (pull_request_target or secrets: inherit). Safe
-    # org-managed callers are kept so repo-specific inputs such as a custom
-    # exclude list or audit_workflows stay intact; the pin bump below still
-    # moves them to the current reusable workflow. A custom workflow that does
-    # not call the reusable workflow is left untouched.
-    for entry in "hygiene.yml:hygiene.yml" "ocr.yml:ocr-review.yml"; do
+    # Refresh hygiene.yml / ocr.yml / dead-code-and-deps.yml / code-quality.yml
+    # when the caller is missing or still uses an insecure pattern
+    # (pull_request_target or secrets: inherit). Safe org-managed callers are
+    # kept so repo-specific inputs such as a custom exclude list or
+    # audit_workflows stay intact; the pin bump below still moves them to the
+    # current reusable workflow. A custom workflow that does not call the
+    # reusable workflow is left untouched.
+    for entry in "hygiene.yml:hygiene.yml" "ocr.yml:ocr-review.yml" "dead-code-and-deps.yml:dead-code-and-deps.yml" "code-quality.yml:code-quality.yml"; do
       caller_file="${entry%%:*}"
       reusable_file="${entry##*:}"
       caller_path="$clone_dir/.github/workflows/$caller_file"
@@ -844,7 +845,7 @@ Automated organization standardization sync from \`Heretek-AI/.github@${source_s
 - Seeds \`.coderabbit.yaml\` with \`inheritance: true\` and the \`chore(org-sync)\` title keyword so org-sync PRs are excluded from CodeRabbit auto-review (custom files without the managed marker are left alone)
 - Syncs shared Agent Skills under \`.agents/skills/\` (with \`.opencode/skills\`, \`.claude/skills\`, and \`.github/skills\` discovery symlinks)
 - Syncs Claude Code hooks (\`.claude/hooks/*.sh\` + marker-gated \`.claude/settings.json\`; \`.claude/settings.local.json\` is never touched)
-- Ensures baseline \`hygiene.yml\` / \`ocr.yml\` callers and bumps reusable workflow pins (\`Heretek-AI/.github/.github/workflows/*\`) to \`${source_sha}\` (skipped when the repository sets \`sync_workflows: false\`)
+- Ensures baseline \`hygiene.yml\` / \`ocr.yml\` / \`dead-code-and-deps.yml\` / \`code-quality.yml\` callers and bumps reusable workflow pins (\`Heretek-AI/.github/.github/workflows/*\`) to \`${source_sha}\` (skipped when the repository sets \`sync_workflows: false\`)
 - Pins third-party action and reusable-workflow \`uses:\` refs to full-length commit SHAs (org \`sha_pinning_required\`)
 ${pin_note}
 

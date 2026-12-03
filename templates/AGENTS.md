@@ -29,7 +29,7 @@ command output, a file and line. State what was not run.
 - **LLM configuration:** Use org-level `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_OPENCODE_MODEL`, `LLM_PROTOCOL`, and `LLM_API_KEY` (never hardcode endpoints/models or add per-repo LLM secrets).
 - **Optional self-hosted CI (`stx-halo`):** Heavy builds may opt in via `Heretek-AI/.github/.github/workflows/resolve-runner.yml` (enforces fork-PR trust gate + automatic fallback to `ubuntu-latest`). Never target `self-hosted` directly without the trust gate.
 - **OpenCodeReview:** Provided via `Heretek-AI/.github/.github/workflows/ocr-review.yml` (non-blocking; invoke manually with `/open-code-review` on a PR comment).
-- **Opt-in quality & dead-code CI:** Repositories can opt into `Heretek-AI/.github/.github/workflows/dead-code-and-deps.yml` (`deptry` + `skylos`, `fallow`, `cargo-machete` + `cargo-deny`) and `code-quality.yml` (`aislop`) per `docs/opt-in-workflows.md`.
+- **Managed advisory quality & dead-code CI:** Workflow-enabled repositories receive `Heretek-AI/.github/.github/workflows/dead-code-and-deps.yml` (`deptry` + `skylos`, `fallow`, `cargo-machete` + `cargo-deny`, plus Godot `gdstyle` + `godot-dead-code` when `project.godot` exists) and `code-quality.yml` (`aislop`) callers via fleet sync, advisory by default (`blocking: false`; set the `DEAD_CODE_BLOCKING` repository variable to ratchet dead-code findings to blocking). Repositories outside fleet sync can install the same callers per `docs/opt-in-workflows.md`.
 
 ## Canonical surfaces
 
