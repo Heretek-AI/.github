@@ -4,10 +4,20 @@ name: Dead Code & Dependency Hygiene
 #   - Python: deptry (unused/missing/transitive deps) + skylos (dead code, SARIF)
 #   - JS/TS:  fallow (dead code, unused deps, duplication, complexity)
 #   - Rust:   cargo-machete (unused deps) + cargo-deny (advisories/licenses/bans)
+#   - Godot:  gdstyle 0.8.0 (lint + format check) + godot-dead-code v1.1.1
+#             (unused functions, .tscn signal aware), advisory only
 #
 # Advisory (non-blocking) by default while calibrating across the fleet.
 # Zero new third-party GitHub Actions required: uses SHA-pinned setup-uv,
 # pre-installed npx, and SHA-pinned codeql-action/upload-sarif.
+#
+# Blocking ratchet: set the `DEAD_CODE_BLOCKING` repository variable to
+# 'true' and findings fail the run with no workflow edit
+# (`inputs.blocking || vars.DEAD_CODE_BLOCKING == 'true'`). The `vars`
+# context resolves against the caller repository in `workflow_call`
+# reusable workflows (and reads as empty when unset), so no extra caller
+# input is needed. Godot hygiene stays advisory-only in this milestone
+# regardless of the ratchet.
 #
 # Call it from a repository:
 #
@@ -51,6 +61,8 @@ jobs:
       run_python: ${{ steps.detect.outputs.run_python }}
       run_jsts: ${{ steps.detect.outputs.run_jsts }}
       run_rust: ${{ steps.detect.outputs.run_rust }}
+      run_godot: ${{ steps.detect.outputs.run_godot }}
+      blocking: ${{ steps.detect.outputs.blocking }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,11 +72,19 @@ jobs:
         id: detect
         env:
           STACK_INPUT: ${{ inputs.stack }}
+          INPUT_BLOCKING: ${{ inputs.blocking }}
+          # Per-repo ratchet: setting the `DEAD_CODE_BLOCKING` repository
+          # (or organization) variable to 'true' flips this run to blocking
+          # with no workflow edit. `vars` resolves against the caller
+          # repository in reusable (`workflow_call`) workflows; an unset
+          # variable reads as an empty string.
+          REPO_BLOCKING: ${{ vars.DEAD_CODE_BLOCKING }}
         run: |
           set -euo pipefail
           run_python=false
           run_jsts=false
           run_rust=false
+          run_godot=false
           case "$STACK_INPUT" in
             python) run_python=true ;;
             js-ts) run_jsts=true ;;
@@ -73,21 +93,29 @@ jobs:
               run_python=true
               run_jsts=true
               run_rust=true
+              run_godot=true
               ;;
             auto)
               [ -f pyproject.toml ] && run_python=true
               [ -f package.json ] && run_jsts=true
               [ -f Cargo.toml ] && run_rust=true
+              [ -f project.godot ] && run_godot=true
               ;;
             *)
               echo "::error::Unsupported stack '$STACK_INPUT' (expected auto, python, js-ts, rust, or all)."
               exit 1
               ;;
           esac
+          blocking=false
+          if [ "$INPUT_BLOCKING" = "true" ] || [ "$REPO_BLOCKING" = "true" ]; then
+            blocking=true
+          fi
           {
             echo "run_python=$run_python"
             echo "run_jsts=$run_jsts"
             echo "run_rust=$run_rust"
+            echo "run_godot=$run_godot"
+            echo "blocking=$blocking"
           } >>"$GITHUB_OUTPUT"
 
   python-hygiene:
@@ -114,7 +142,7 @@ jobs:
 
       - name: Run deptry dependency hygiene scan
         id: deptry
-        continue-on-error: ${{ !inputs.blocking }}
+        continue-on-error: ${{ needs.detect.outputs.blocking != 'true' }}
         env:
           SCAN_TARGET: ${{ inputs.target }}
         run: |
@@ -122,13 +150,13 @@ jobs:
           uvx --no-build "deptry@0.25.1" "$SCAN_TARGET"
 
       - name: Emit advisory warning on deptry findings
-        if: steps.deptry.outcome == 'failure' && !inputs.blocking
+        if: steps.deptry.outcome == 'failure' && needs.detect.outputs.blocking != 'true'
         run: |
           echo "::warning::deptry reported Python dependency hygiene findings (advisory mode)."
 
       - name: Run skylos dead-code scan
         id: skylos
-        continue-on-error: ${{ !inputs.blocking }}
+        continue-on-error: ${{ needs.detect.outputs.blocking != 'true' }}
         env:
           SCAN_TARGET: ${{ inputs.target }}
         run: |
@@ -144,7 +172,7 @@ jobs:
           category: skylos-dead-code
 
       - name: Emit advisory warning on skylos findings
-        if: steps.skylos.outcome == 'failure' && !inputs.blocking
+        if: steps.skylos.outcome == 'failure' && needs.detect.outputs.blocking != 'true'
         run: |
           echo "::warning::skylos reported Python dead-code findings (advisory mode)."
 
@@ -168,13 +196,13 @@ jobs:
 
       - name: Run fallow codebase intelligence scan
         id: fallow
-        continue-on-error: ${{ !inputs.blocking }}
+        continue-on-error: ${{ needs.detect.outputs.blocking != 'true' }}
         run: |
           set -euo pipefail
           npx --yes "fallow@3.50.0" health --score
 
       - name: Emit advisory warning on fallow findings
-        if: steps.fallow.outcome == 'failure' && !inputs.blocking
+        if: steps.fallow.outcome == 'failure' && needs.detect.outputs.blocking != 'true'
         run: |
           echo "::warning::fallow reported JS/TS dead-code or complexity findings (advisory mode)."
 
@@ -205,24 +233,96 @@ jobs:
 
       - name: Run cargo-machete
         id: machete
-        continue-on-error: ${{ !inputs.blocking }}
+        continue-on-error: ${{ needs.detect.outputs.blocking != 'true' }}
         run: |
           set -euo pipefail
           cargo machete
 
       - name: Emit advisory warning on cargo-machete findings
-        if: steps.machete.outcome == 'failure' && !inputs.blocking
+        if: steps.machete.outcome == 'failure' && needs.detect.outputs.blocking != 'true'
         run: |
           echo "::warning::cargo-machete reported unused Rust dependencies (advisory mode)."
 
       - name: Run cargo-deny
         id: deny
-        continue-on-error: ${{ !inputs.blocking }}
+        continue-on-error: ${{ needs.detect.outputs.blocking != 'true' }}
         run: |
           set -euo pipefail
           cargo deny check
 
       - name: Emit advisory warning on cargo-deny findings
-        if: steps.deny.outcome == 'failure' && !inputs.blocking
+        if: steps.deny.outcome == 'failure' && needs.detect.outputs.blocking != 'true'
         run: |
           echo "::warning::cargo-deny reported Rust advisory/license findings (advisory mode)."
+
+  godot-hygiene:
+    name: Godot GDScript hygiene (gdstyle + godot-dead-code)
+    needs: detect
+    if: needs.detect.outputs.run_godot == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install gdstyle and godot-dead-code
+        # Requires a Rust toolchain on the runner (present on ubuntu-latest).
+        # gdstyle is pinned to a crates.io release; godot-dead-code has no
+        # crates.io release, so it is pinned to its v1.1.1 tag commit.
+        run: |
+          set -euo pipefail
+          cargo install --locked gdstyle@0.8.0
+          cargo install --git https://github.com/wozniakpl/godot-dead-code-finder --rev 39a147f01a0409254052ae7b37ad9e3499d3b2d6 # v1.1.1
+
+      - name: Run gdstyle lint
+        id: gdstyle-lint
+        # Advisory only in this milestone: never blocking, even when the
+        # DEAD_CODE_BLOCKING ratchet is set. Godot standardisation (M4)
+        # hardens this later.
+        continue-on-error: true
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          gdstyle check "$SCAN_TARGET"
+
+      - name: Emit advisory warning on gdstyle lint findings
+        if: steps.gdstyle-lint.outcome == 'failure'
+        run: |
+          echo "::warning::gdstyle check reported GDScript lint findings (advisory mode)."
+
+      - name: Run gdstyle format check
+        id: gdstyle-fmt
+        continue-on-error: true
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          gdstyle fmt --check "$SCAN_TARGET"
+
+      - name: Emit advisory warning on gdstyle format findings
+        if: steps.gdstyle-fmt.outcome == 'failure'
+        run: |
+          echo "::warning::gdstyle fmt reported GDScript formatting drift (advisory mode; run 'gdstyle fmt' to fix)."
+
+      - name: Run godot-dead-code
+        id: godot-dead-code
+        continue-on-error: true
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          godot-dead-code -q "$SCAN_TARGET"
+
+      - name: Emit advisory warning on godot-dead-code findings
+        if: steps.godot-dead-code.outcome == 'failure'
+        run: |
+          echo "::warning::godot-dead-code reported unused GDScript functions (advisory mode)."
