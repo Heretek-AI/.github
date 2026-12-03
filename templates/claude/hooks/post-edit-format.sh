@@ -58,7 +58,9 @@ case "$target" in
     fi
     ;;
   *.gd)
-    if command -v gdformat >/dev/null 2>&1; then
+    if command -v gdstyle >/dev/null 2>&1; then
+      gdstyle fmt "$target" >/dev/null 2>&1 || true
+    elif command -v gdformat >/dev/null 2>&1; then
       gdformat "$target" >/dev/null 2>&1 || true
     elif command -v gdscript-formatter >/dev/null 2>&1; then
       gdscript-formatter "$target" >/dev/null 2>&1 || true

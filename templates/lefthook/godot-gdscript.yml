@@ -1,5 +1,15 @@
-# Standardized Lefthook v2 configuration — Profile: godot-gdscript (Godot / GDScript (gdtoolkit + GDScript-formatter))
+# Standardized Lefthook v2 configuration — Profile: godot-gdscript (Godot / GDScript (gdstyle standard; gdtoolkit + GDScript-formatter fallback))
 # Managed by Heretek-AI/.github fleet-sync. Local overrides belong in lefthook-local.yml.
+#
+# GDScript toolchain (see docs/godot.md): `gdstyle` (atelico/gdstyle 0.8.0) is the
+# fleet standard for lint (`gdstyle check`) and format (`gdstyle fmt --check`).
+# GDQuest's `gdscript-formatter` is an optional formatter fallback; gdtoolkit
+# (`gdlint`/`gdformat`) stays only as a last-resort fallback.
+#
+# Warning-severity tolerance: `gdstyle check` exits 0 when only warnings are found
+# and 1 only on errors (verified on 0.8.0), so a warning-heavy baseline (TAT-2
+# carries ~11k warnings) stays advisory without extra flags. `gdstyle fmt --check`
+# exits 1 on any format drift, exactly like the `gdformat --check` it replaces.
 #
 # Missing-tool policy (applies to every job in this profile):
 #   * When a tool is not installed, the job prints
@@ -43,21 +53,27 @@ pre-commit:
     - name: gdscript-lint
       glob: "*.gd"
       run: |
-        # Support both gdtoolkit (gdlint/gdformat) and GDQuest's native gdscript-formatter.
+        # gdstyle is the fleet GDScript standard. Fall back through GDQuest's
+        # gdscript-formatter to gdtoolkit (gdlint/gdformat) on hosts without it.
         status=0
-        if command -v gdlint >/dev/null 2>&1; then
-          gdlint {staged_files} || status=1
+        if command -v gdstyle >/dev/null 2>&1; then
+          gdstyle check {staged_files} || status=1
+          gdstyle fmt --check {staged_files} || status=1
         else
-          echo "WARN: gdlint not installed; skipping GDScript lint."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
-        fi
-        if command -v gdformat >/dev/null 2>&1; then
-          gdformat --check {staged_files} || status=1
-        elif command -v gdscript-formatter >/dev/null 2>&1; then
-          gdscript-formatter --check {staged_files} || status=1
-        else
-          echo "WARN: neither gdformat nor gdscript-formatter is installed; skipping GDScript format check."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
+          if command -v gdlint >/dev/null 2>&1; then
+            gdlint {staged_files} || status=1
+          else
+            echo "WARN: neither gdstyle nor gdlint is installed; skipping GDScript lint."
+            if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
+          fi
+          if command -v gdformat >/dev/null 2>&1; then
+            gdformat --check {staged_files} || status=1
+          elif command -v gdscript-formatter >/dev/null 2>&1; then
+            gdscript-formatter --check {staged_files} || status=1
+          else
+            echo "WARN: neither gdstyle, gdformat nor gdscript-formatter is installed; skipping GDScript format check."
+            if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
+          fi
         fi
         if [ "$status" -ne 0 ]; then exit 1; fi
 
@@ -128,3 +144,54 @@ pre-push:
           exit 0
         fi
         qlty check --no-progress || echo "WARN: qlty reported lint findings (advisory)."
+
+    - name: godot-dead-code
+      run: |
+        # Advisory TAT-2 pilot only (see docs/godot.md). Needs the godot-dead-code
+        # binary and a repo-root project.godot. Install pins (same as PR #60):
+        #   cargo install --locked gdstyle@0.8.0
+        #   cargo install --git https://github.com/wozniakpl/godot-dead-code-finder --rev 39a147f01a0409254052ae7b37ad9e3499d3b2d6 # v1.1.1
+        # Missing prerequisites always skip, even under LEFTHOOK_STRICT=1: this
+        # is an opt-in pilot, not a gate.
+        if ! command -v godot-dead-code >/dev/null 2>&1; then
+          echo "WARN: godot-dead-code not installed; skipping Godot dead-code scan."
+          exit 0
+        fi
+        if [ ! -f project.godot ]; then
+          echo "WARN: project.godot not found at repo root; skipping godot-dead-code."
+          exit 0
+        fi
+        godot-dead-code -q . || echo "WARN: godot-dead-code reported unused GDScript functions (advisory)."
+
+    - name: gdunit4
+      run: |
+        # Advisory TAT-2 pilot only (see docs/godot.md). Runs the gdUnit4 test
+        # suites headless through the addon's own runner
+        # (addons/gdUnit4/runtest.sh), which drives
+        # `godot --path . -s res://addons/gdUnit4/bin/GdUnitCmdTool.gd`.
+        # Headless runs need gdUnit4 v7+ (v6 needs --ignoreHeadlessMode).
+        # The runner only executes suites passed via --add: discover the
+        # conventional suite dirs, and skip when none exists.
+        # Missing prerequisites always skip, even under LEFTHOOK_STRICT=1: this
+        # is an opt-in pilot, not a gate.
+        if [ ! -f addons/gdUnit4/runtest.sh ]; then
+          echo "WARN: addons/gdUnit4 not installed; skipping gdUnit4 tests."
+          exit 0
+        fi
+        if ! command -v godot >/dev/null 2>&1; then
+          echo "WARN: godot not on PATH; skipping gdUnit4 tests."
+          exit 0
+        fi
+        status=0
+        found=0
+        for d in tests test; do
+          if [ -d "$d" ]; then
+            found=1
+            GODOT_BIN="$(command -v godot)" sh addons/gdUnit4/runtest.sh --headless --audio-driver Dummy --continue --add "res://$d" || status=1
+          fi
+        done
+        if [ "$found" -eq 0 ]; then
+          echo "WARN: no tests/ or test/ dir found; skipping gdUnit4 tests."
+          exit 0
+        fi
+        if [ "$status" -ne 0 ]; then echo "WARN: gdUnit4 reported test failures (advisory)."; fi
