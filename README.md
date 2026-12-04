@@ -62,6 +62,8 @@ Conforms to the [Agent Skills Open Specification](https://agentskills.io/specifi
 | [`skills/cross-repo-contract-check/SKILL.md`](skills/cross-repo-contract-check/SKILL.md) | Enforces ADR 0001 protocol-only boundaries and golden fixture verification across `scraper-swarm` and `IUMBTEMS` |
 | [`skills/adversarial-claim-check/SKILL.md`](skills/adversarial-claim-check/SKILL.md) | Runs pre-release artifact checks and invariant sabotage tests inside a disposable `git worktree` |
 | [`skills/security-review/SKILL.md`](skills/security-review/SKILL.md) | Runs a structured threat-model-first security review (attack-surface mapping, sink/source tracing, verified findings, minimal safe patch) |
+| [`skills/adversarial-audit-prompt/SKILL.md`](skills/adversarial-audit-prompt/SKILL.md) | Generates a repeatable three-subagent adversarial audit prompt (`PROMPT_ADVERSARIAL_FLEET_AUDIT.md`) grounded in repository reality |
+| [`skills/spoonfeeder/SKILL.md`](skills/spoonfeeder/SKILL.md) | Specs a build, verifies risky facts empirically, and writes a milestone-by-milestone prompt for a weaker coding agent |
 
 ## 5. Organization Hardening Controls
 
