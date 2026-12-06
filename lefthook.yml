@@ -113,6 +113,19 @@ pre-commit:
       glob: "{skills,.agents/skills}/*/SKILL.md"
       run: bash scripts/validate-skills.sh
 
+    - name: agent-config-agnix
+      glob: "{AGENTS.md,CLAUDE.md,GEMINI.md,**/SKILL.md,.claude/settings*.json,templates/claude/settings/*.json}"
+      run: |
+        if command -v agnix >/dev/null 2>&1; then
+          agnix {staged_files}
+        elif command -v uvx >/dev/null 2>&1; then
+          uvx --no-build "agnix@0.65.1" {staged_files}
+        else
+          echo "WARN: agnix/uvx not installed; skipping agent config lint."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+
     - name: workflow-actionlint
       glob: ".github/workflows/*.{yml,yaml}"
       run: |
