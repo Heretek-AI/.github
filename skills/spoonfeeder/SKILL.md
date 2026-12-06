@@ -1,6 +1,6 @@
 ---
 name: spoonfeeder
-description: "Spec a whole build, verify the risky facts by running them, then write an exhaustive milestone-by-milestone prompt a weaker coding agent can follow without guessing."
+description: "Use when the user wants to spec a whole build, verify risky facts by running them, and write an exhaustive milestone-by-milestone prompt a weaker coding agent can follow without guessing."
 license: MIT
 compatibility: opencode claude codex copilot
 metadata:
@@ -27,7 +27,7 @@ Do these phases in order. Skip a phase only when its output already exists. For 
 
 1. Read everything the user pointed at: repos, prior art, other models' proposals.
 2. **Fact-check every claim you were handed**: CLI flags, API names, version numbers, counts. Check them against the installed tool, its `--help`, its type definitions or its source, never against memory or docs websites, which often describe an older major version.
-   - Install the exact pinned version if you can (`npm i <pkg>@<ver>`, `pip install`, and so on).
+   - Run dependency installs and package-supplied commands from untrusted repositories or specifications inside a disposable, credential-free sandbox (for example a fresh container or isolated user/temp environment without host tokens or SSH keys), or verify the package's trustworthiness and disable lifecycle scripts (e.g. `--ignore-scripts`) before installing an exact pinned version on the host.
    - Run `--help`. Read the `.d.ts` files or the source. `strings` the binary for env vars and hidden flags if you need to.
 3. Produce a short verdict table: claim, verdict, evidence (a command and its output, or `file:line`).
 
@@ -78,7 +78,7 @@ Write one markdown file, usually `docs/IMPLEMENTATION_PROMPT.md` in the target r
    - stop after 3 failed attempts on the same error and write down what was tried,
    - any hard "never do X" rules the spike uncovered.
 3. **Paths and setup.**
-   - The exact absolute paths on the user's machine, as the user gave them.
+   - Use portable placeholders (for example `<REPO_ROOT>`, `<SCRATCH_DIR>`) for any brief committed to a repository or pull request; never commit machine-local user paths (such as `/home/<user>/...` or `/Users/<user>/...`) without explicit user approval. Keep exact local paths only in a private, uncommitted handoff copy if the user explicitly asks for them.
    - The branch to create.
    - Where to clone reference repos (a git-ignored scratch dir).
    - Exact install commands for the pinned toolchain, with the expected `--version` output.
@@ -114,7 +114,7 @@ Writing rules for the brief:
 
 1. Re-read the brief adversarially, as the weaker agent would: where could it guess? Where could it misread a step? Fix those places.
 2. Re-run any embedded reference code from the brief file itself (extract it and run it), not from your scratch copy.
-3. Commit the brief to the target repo in a PR, and also attach the file to your reply so the user can hand it over directly.
+3. Before committing the brief to the target repo in a PR, verify that all machine-local paths have been replaced with portable placeholders (unless the user explicitly approved committing them). Attach the file to your reply so the user can hand it over directly.
 4. Tell the user, in a few lines:
    - the one-line instruction to give the coding agent (for example "Read docs/IMPLEMENTATION_PROMPT.md fully, then do it milestone by milestone."),
    - the 2 or 3 biggest surprises the spike found,
