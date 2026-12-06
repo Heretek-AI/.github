@@ -1,6 +1,6 @@
 ---
 name: adversarial-audit-prompt
-description: "Write a repeatable three-subagent adversarial audit prompt (PROMPT_ADVERSARIAL_FLEET_AUDIT.md) for a repository, grounded in what it is supposed to be and what it actually contains."
+description: "Use when writing a repeatable three-subagent adversarial audit prompt (PROMPT_ADVERSARIAL_FLEET_AUDIT.md) for a repository, grounded in what it is supposed to be and what it actually contains."
 license: MIT
 compatibility: opencode claude codex copilot
 metadata:
@@ -117,15 +117,15 @@ Where the template is marked, insert the repo-specific body: the three `### Suba
 **Auditor Formation**: three independent adversarial subagents (Alpha, Beta, Gamma), a cross-examination pass, and a synthesis pass
 **Output**: `AUDIT_REPORT_FINDINGS.md` at the repository root
 
-This prompt is designed to be re-run. Each run audits the current `HEAD`, re-verifies every finding of the previous run, and overwrites `AUDIT_REPORT_FINDINGS.md`.
+This prompt is designed to be re-run. Each run audits a single pinned `BASELINE_SHA`, re-verifies every finding of the previous run, writes a run-specific report (`AUDIT_REPORT_FINDINGS.<short-sha>.md` or under `$AUDIT_TMP/`), and updates `AUDIT_REPORT_FINDINGS.md` only if `git rev-parse HEAD` still equals `BASELINE_SHA` (so an older overlapping run never overwrites newer findings).
 
 ---
 
 ## 0. Preflight (the controller does this before spawning subagents)
 
-1. **Baseline.** Record at the top of the report: `git rev-parse HEAD`, `git log -1 --format='%ci %s'`, the UTC date, and the versions of every tool you will use ({{TOOLS}}). If `git status --porcelain` shows changes other than this prompt file and a previous report, list the dirty files and audit a clean `git worktree` of `HEAD` instead of the working tree.
-2. **Scratch space.** `export AUDIT_TMP="$(mktemp -d -t {{REPO}}-audit-XXXXXX)"`. Every clone, downloaded binary, packed tarball, sabotage copy, container volume and raw log goes under `$AUDIT_TMP`. Each subagent writes its raw notes to `$AUDIT_TMP/{alpha,beta,gamma}.md`.
-3. **Disposable copy for experiments.** `git worktree add --detach "$AUDIT_TMP/wt" HEAD`. Sabotage, patched configs, and any file edits happen only there. The real checkout must end the audit with `git status --porcelain` showing nothing new but `AUDIT_REPORT_FINDINGS.md` (and this prompt file, if you copied it in untracked). Remove the copy with `git worktree remove --force "$AUDIT_TMP/wt"` at the end.
+1. **Baseline.** Capture `export BASELINE_SHA="$(git rev-parse HEAD)"` once and use `"$BASELINE_SHA"` everywhere below (never re-resolve `HEAD` later). Record at the top of the report: `"$BASELINE_SHA"`, `git log -1 --format='%ci %s' "$BASELINE_SHA"`, the UTC date, and the versions of every tool you will use ({{TOOLS}}). If `git status --porcelain` shows changes other than this prompt file and a previous report, list the dirty files and audit clean detached `git worktree` checkouts of `"$BASELINE_SHA"` instead of the working tree.
+2. **Scratch space.** Sanitize `{{REPO}}` to a slash-free slug (`REPO_SLUG="$(printf '%s' '{{REPO}}' | tr '/ ' '--')"`), then create `export AUDIT_TMP="$(mktemp -d -t "${REPO_SLUG}-audit-XXXXXX")"` and `mkdir -p "$AUDIT_TMP/logs"`. Every clone, downloaded binary, packed tarball, sabotage copy, container volume and raw log goes under `$AUDIT_TMP`. Each subagent writes its raw notes to `$AUDIT_TMP/{alpha,beta,gamma}.md` and raw command outputs to `$AUDIT_TMP/logs/`.
+3. **Disposable copies for experiments.** Create one detached worktree per subagent from the pinned baseline so concurrent sabotage and test runs never interfere: `for agent in alpha beta gamma; do git worktree add --detach "$AUDIT_TMP/wt-$agent" "$BASELINE_SHA"; done`. Sabotage, patched configs, and any file edits happen only in each subagent's own `$AUDIT_TMP/wt-<agent>`. The real checkout must end the audit with `git status --porcelain` showing nothing new but `AUDIT_REPORT_FINDINGS.md` (and this prompt file, if you copied it in untracked). Remove every worktree (`for agent in alpha beta gamma; do git worktree remove --force "$AUDIT_TMP/wt-$agent"; done`) and then delete `$AUDIT_TMP` (`rm -rf "$AUDIT_TMP"`) at the end.
 4. **Previous run.** If `AUDIT_REPORT_FINDINGS.md` already exists, read it before anything else. Every finding in it gets a row in the Regression Ledger (section 6), re-verified from scratch: never copy a previous verdict forward.
 5. **Network and host capabilities.** You need outbound HTTPS to github.com, raw.githubusercontent.com{{NETWORK_EXTRA}}. Probe what this host can do ({{HOST_PROBES}}) and record it. When a check cannot run here, the claim is `UNVERIFIABLE` with the exact reason. A claim is never `VERIFIED` by inference, by reading the code alone, or because a test says so.
 
@@ -148,7 +148,7 @@ You are a team of **three elite, adversarial principal systems auditors**. Your 
 - {{SPEC_ORIGIN}} Build gates that only check spec compliance cannot catch invented facts (API names, image tags, config shapes) in the spec. Matching the spec is not the same as working. Where the spec and reality disagree, reality wins and the spec is the defect.
 
 ### The Third Rule: SABOTAGE EVERY CRITICAL INVARIANT
-- For each invariant marked **[S]** in section 3, break it with a one-line change in `$AUDIT_TMP/wt`, run the full suite there, and record whether the suite went red. Restore the line after each run.
+- For each invariant marked **[S]** in section 3, break it with a one-line change in your own disposable worktree (`$AUDIT_TMP/wt-<agent>`), run the full suite there, and record whether the suite went red. Restore the line after each run. Never run concurrent sabotage edits in a shared worktree.
 - A sabotage the suite does not catch is a finding: **P1** ("untested invariant"), or **P0** when the invariant is a security boundary.
 
 ### Modern Version & Proper Deployment Imperative
@@ -180,8 +180,8 @@ graph TD
 
 ## 5. Execution Directives for OpenCode
 
-1. **Independent exploration.** Spawn Alpha, Beta and Gamma concurrently as three separate subagents. Hand each one this entire file plus its role. They must not read each other's notes until step 4. Each one works through the claims it owns (ownership is marked `[A]`, `[B]`, `[G]` in section 3) and may file findings on any claim.
-2. **Run things.** Prefer executing to reading. Use the recipes in section 4 and any further commands you need (`git ls-remote`, `curl`, `jq`, `rg`{{EXEC_EXTRA}}). Save the raw output of every command you cite under `$AUDIT_TMP/logs/`.
+1. **Independent exploration.** Spawn Alpha, Beta and Gamma concurrently as three separate subagents. Hand each one this entire file, its role, and its dedicated worktree path (`$AUDIT_TMP/wt-alpha`, `$AUDIT_TMP/wt-beta`, `$AUDIT_TMP/wt-gamma`). They must not read each other's notes until step 4. Each one works through the claims it owns (ownership is marked `[A]`, `[B]`, `[G]` in section 3) and may file findings on any claim.
+2. **Run things.** Prefer executing to reading. Use the recipes in section 4 and any further commands you need (`git ls-remote`, `curl`, `jq`, `rg`{{EXEC_EXTRA}}). Save the raw output of every command you cite under `$AUDIT_TMP/logs/` (created during preflight).
 3. **Empirical Proof Mandate.** For every claim judged `BROKEN`, `PARTIAL`, insecure, or outdated, record:
    - the exact file path and line number (`path/to/file.ts:123`);
    - the exact command executed to prove it, runnable as written from the repository root;
@@ -189,7 +189,7 @@ graph TD
    - for upstream comparisons, the upstream file path and commit SHA you compared against.
 4. **Cross-examination.** When all three are done, each finding is handed to a different subagent (Alpha's to Beta, Beta's to Gamma, Gamma's to Alpha), whose job is to refute it: re-run the proof, look for a misreading, a wrong upstream version, or an environment artifact. A refuted finding is dropped or downgraded, and the refutation is noted in the finding.
 5. **Coverage gate.** Before synthesis, check that every claim ID in section 3 has a status. Any claim without one goes back to its owner.
-6. **Synthesis.** The controller writes `AUDIT_REPORT_FINDINGS.md` in the structure below, then cleans up (`git worktree remove`, stop any containers or processes you started) and confirms the real checkout has no changes apart from the report and this prompt file.
+6. **Synthesis.** The controller writes the run-scoped report (`$AUDIT_TMP/AUDIT_REPORT_FINDINGS.${BASELINE_SHA:0:7}.md`) and updates `AUDIT_REPORT_FINDINGS.md` at the repo root only if `git rev-parse HEAD` still equals `"$BASELINE_SHA"` (otherwise write to `AUDIT_REPORT_FINDINGS.${BASELINE_SHA:0:7}.md` and warn that `HEAD` moved). Then clean up: remove all disposable worktrees (`wt-alpha`, `wt-beta`, `wt-gamma`), stop any containers or processes you started, delete `"$AUDIT_TMP"` (`rm -rf "$AUDIT_TMP"`), and confirm the real checkout has no changes apart from the report and this prompt file.
 
 ---
 
