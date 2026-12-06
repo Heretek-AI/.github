@@ -85,3 +85,9 @@ jobs:
 
       - name: Python syntax check
         run: python3 -m py_compile scripts/*.py
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Validate agent configs (agnix)
+        run: uvx --no-build "agnix@0.65.1" --format github .
