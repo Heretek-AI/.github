@@ -83,13 +83,23 @@ fi
 
 LOCAL_PATH_RE='file:///(home|Users|root)/|/(home|Users)/[^/[:space:]"'"'"'`<>]+/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor)(/|[^A-Za-z0-9_-]|$)'
 DEBUG_RE='(^|[[:space:];])(breakpoint\(\)|pdb\.set_trace\(\)|debugger;)([[:space:];]|$)'
+NOSONAR_RE='NOSONAR'
+TEST_SKIP_RE='(\b(test|it|describe|suite)\.(skip|only)[[:space:]]*\(|\b(xit|xdescribe)[[:space:]]*\(|@(pytest\.mark\.skip|unittest\.skip)\b)'
+
+added_diff_lines() {
+  local rel="$1"
+  {
+    git -C "$project_dir" diff --unified=0 -- "$rel" 2>/dev/null || true
+    git -C "$project_dir" diff --cached --unified=0 -- "$rel" 2>/dev/null || true
+  } | grep -E '^\+[^+]' | sed 's/^+//' || true
+}
 
 issues=()
 for rel in "${changed_files[@]}"; do
   [ -f "$project_dir/$rel" ] || continue
-  # Skip evidence/report directories and hook scripts themselves
+  # Skip evidence/report directories, docs, and hook/test-harness scripts themselves
   case "$rel" in
-    docs/evidence/* | docs/reports/* | .omo/* | .claude/hooks/* | templates/claude/hooks/*)
+    docs/evidence/* | docs/reports/* | .omo/* | .claude/hooks/* | templates/claude/hooks/* | scripts/test/*)
       continue
       ;;
   esac
@@ -100,6 +110,25 @@ for rel in "${changed_files[@]}"; do
     *.py | *.js | *.ts | *.jsx | *.tsx | *.mjs | *.cjs)
       if grep -nE "$DEBUG_RE" "$project_dir/$rel" >/dev/null 2>&1; then
         issues+=("leftover debug breakpoint in $rel")
+      fi
+      ;;
+  esac
+  # Diff-only checks on newly added lines (never trip on pre-existing lines)
+  case "$rel" in
+    *.md | docs/*) ;;
+    *)
+      added="$(added_diff_lines "$rel")"
+      if [ -n "$added" ]; then
+        if printf '%s\n' "$added" | grep -qE "$NOSONAR_RE"; then
+          issues+=("newly added NOSONAR suppression in $rel (fix root cause instead)")
+        fi
+        case "$rel" in
+          *test* | *.spec.*)
+            if printf '%s\n' "$added" | grep -qE "$TEST_SKIP_RE"; then
+              issues+=("newly added skipped/focused test in $rel")
+            fi
+            ;;
+        esac
       fi
       ;;
   esac

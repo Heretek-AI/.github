@@ -81,7 +81,10 @@ jobs:
         run: bash scripts/validate-skills.sh
 
       - name: ShellCheck scripts and Claude hooks
-        run: shellcheck scripts/*.sh templates/claude/hooks/*.sh
+        run: shellcheck scripts/*.sh scripts/test/*.sh templates/claude/hooks/*.sh
+
+      - name: Run Claude hook unit tests
+        run: bash scripts/test/claude-hooks.test.sh
 
       - name: Python syntax check
         run: python3 -m py_compile scripts/*.py
