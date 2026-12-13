@@ -188,7 +188,13 @@ jobs:
             phpstan_dir="${RUNNER_TEMP:-/tmp}/emcp-phpstan"
             mkdir -p "$phpstan_dir"
             composer --working-dir="$phpstan_dir" require --no-interaction --no-progress phpstan/phpstan:^2.0 szepeviktor/phpstan-wordpress:^2.0
-            "$phpstan_dir/vendor/bin/phpstan" analyse --no-progress --error-format=github
+            cfg="phpstan.neon"
+            if [ ! -f "$cfg" ]; then cfg="phpstan.neon.dist"; fi
+            if [ ! -f vendor/szepeviktor/phpstan-wordpress/extension.neon ] && grep -q "vendor/szepeviktor/phpstan-wordpress/extension.neon" "$cfg"; then
+              sed "s|vendor/szepeviktor/phpstan-wordpress/extension.neon|$phpstan_dir/vendor/szepeviktor/phpstan-wordpress/extension.neon|g" "$cfg" > "$phpstan_dir/phpstan-ci.neon"
+              cfg="$phpstan_dir/phpstan-ci.neon"
+            fi
+            "$phpstan_dir/vendor/bin/phpstan" analyse -c "$cfg" --no-progress --error-format=github
           fi
 
       - name: Emit advisory notice on PHPStan findings
@@ -249,9 +255,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install npm dependencies, audit, lint, and test
         run: |
