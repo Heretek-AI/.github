@@ -186,7 +186,7 @@ jobs:
       - name: Upload to Codecov
         if: always() && inputs.upload_codecov && steps.coverage.outcome != 'skipped'
         continue-on-error: ${{ !inputs.blocking }}
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5.0.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           use_oidc: true
@@ -305,7 +305,7 @@ jobs:
       - name: Upload to Codecov
         if: always() && inputs.upload_codecov && steps.coverage.outcome != 'skipped'
         continue-on-error: ${{ !inputs.blocking }}
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5.0.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           use_oidc: true
@@ -392,7 +392,7 @@ jobs:
       - name: Upload to Codecov
         if: always() && inputs.upload_codecov && steps.coverage.outcome != 'skipped'
         continue-on-error: ${{ !inputs.blocking }}
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5.0.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           use_oidc: true
