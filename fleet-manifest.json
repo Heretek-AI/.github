@@ -225,14 +225,19 @@
       "self_hosted_runner": false,
       "license_default": "mit",
       "secret_exceptions": []
+    },
+    {
+      "name": "heretek-control-core",
+      "tier": 1,
+      "profile": "php-wordpress",
+      "actions_enabled": true,
+      "protected_ruleset": true,
+      "self_hosted_runner": false,
+      "license_default": "gpl-2.0",
+      "secret_exceptions": []
     }
   ],
   "forks": [
-    {
-      "name": "heretek-control-core",
-      "kind": "reference",
-      "actions_enabled": false
-    },
     {
       "name": "OmniRoute",
       "kind": "active-fork",
@@ -245,5 +250,5 @@
     }
   ],
   "archive_candidates": [],
-  "_forks_design": "OmniRoute and openrig are active upstream forks listed under forks[] (heretek-control-core is a reference fork with actions_enabled:false). scripts/sync-fleet.sh NEVER file-syncs forks[] entries: its main loop iterates .repositories[] only, so fork working trees and upstream workflow files are never touched. Forks receive org custom properties only (tier=fork, stack_profile=none, security_critical=false, managed_by=manual via scripts/sync-custom-properties.sh), which keeps them visible in inventory without touching upstream history. File sync to a fork requires an explicit opt-in (a repositories[] entry or a dedicated opt-in flag), never a default. See docs/organization-governance.md section 3 and the FORKS comment in scripts/sync-fleet.sh."
+  "_forks_design": "OmniRoute and openrig are active upstream forks listed under forks[]. scripts/sync-fleet.sh NEVER file-syncs forks[] entries: its main loop iterates .repositories[] only, so fork working trees and upstream workflow files are never touched. Forks receive org custom properties only (tier=fork, stack_profile=none, security_critical=false, managed_by=manual via scripts/sync-custom-properties.sh), which keeps them visible in inventory without touching upstream history. File sync to a fork requires an explicit opt-in (a repositories[] entry or a dedicated opt-in flag), never a default. See docs/organization-governance.md section 3 and the FORKS comment in scripts/sync-fleet.sh."
 }
