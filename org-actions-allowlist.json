@@ -35,6 +35,7 @@
     "peter-evans/repository-dispatch@*",
     "qltysh/qlty-action@*",
     "reactivecircus/android-emulator-runner@*",
+    "shivammathur/setup-php@*",
     "sigstore/cosign-installer@*",
     "softprops/action-gh-release@*",
     "step-security/harden-runner@*",

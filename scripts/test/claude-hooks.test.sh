@@ -109,5 +109,12 @@ printf 'test.skip("broken", () => {});\n' >>"$TMP_REPO/app.test.js"
 assert_exit 2 "stop: newly added test.skip blocked" "$STOP_GATE" '{}' "$TMP_REPO"
 git -C "$TMP_REPO" checkout -- app.test.js
 
+# PostToolUse PHP formatting/linting smoke test
+POST_FORMAT="$REPO_ROOT/templates/claude/hooks/post-edit-format.sh"
+printf '<?php\nfunction ok_fn(): int { return 1; }\n' >"$TMP_REPO/valid.php"
+assert_exit 0 "post-format: valid php exits 0" "$POST_FORMAT" "{\"tool_input\":{\"file_path\":\"$TMP_REPO/valid.php\"}}" "$TMP_REPO"
+printf '<?php\nfunction broken_fn( {\n' >"$TMP_REPO/broken.php"
+assert_exit 0 "post-format: broken php exits 0 without crashing" "$POST_FORMAT" "{\"tool_input\":{\"file_path\":\"$TMP_REPO/broken.php\"}}" "$TMP_REPO"
+
 echo "claude-hooks.test.sh: passed=$passed failed=$failed"
 [ "$failed" -eq 0 ]

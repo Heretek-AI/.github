@@ -83,6 +83,17 @@
       "sync_claude_hooks": true,
       "sync_rumdl_config": true,
       "sync_typos_config": true
+    },
+    "php-wordpress": {
+      "description": "PHP 8.1+ / WordPress plugins with Mago, PHPStan 2 (WordPress stubs), PHPCS/WPCS, PHPUnit, and hybrid JS tooling",
+      "lefthook_template": "templates/lefthook/php-wordpress.yml",
+      "sync_skills": true,
+      "sync_actionlint_config": true,
+      "sync_editorconfig": true,
+      "claude_settings_template": "templates/claude/settings/php-wordpress.json",
+      "sync_claude_hooks": true,
+      "sync_rumdl_config": true,
+      "sync_typos_config": true
     }
   },
   "repositories": [

@@ -41,7 +41,7 @@ schema_payload="$(
       "value_type": "single_select",
       "required": false,
       "description": "Standardized Lefthook/CI stack profile from fleet-manifest.json",
-      "allowed_values": ["bun-biome", "python-uv", "node-zerodep", "rust-cargo", "cpp-cmake", "godot-gdscript", "universal", "none"],
+      "allowed_values": ["bun-biome", "python-uv", "node-zerodep", "rust-cargo", "cpp-cmake", "godot-gdscript", "php-wordpress", "universal", "none"],
       "values_editable_by": "org_actors"
     },
     {
