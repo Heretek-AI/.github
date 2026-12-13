@@ -1,0 +1,260 @@
+# Standardized Lefthook v2 configuration — Profile: php-wordpress (PHP 8.1+ / WordPress + Mago + PHPStan 2 + PHPCS + hybrid JS)
+# Managed by Heretek-AI/.github fleet-sync. Local overrides belong in lefthook-local.yml.
+#
+# Missing-tool policy (applies to every job in this profile):
+#   * When a tool is not installed, the job prints
+#     `WARN: <tool> not installed; skipping <check>` and that check is skipped, so a
+#     workstation without the full toolchain can still commit.
+#   * Export LEFTHOOK_STRICT=1 to turn every missing required tool into a hard failure.
+#     CI must set it, so a missing tool can never silently disable a gate.
+#   * An installed tool that fails always fails the job, except checks explicitly
+#     documented below as advisory (mago/phpcs/composer-audit/npm-audit/qlty unless toggled).
+min_version: 2.2.4
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: no-local-paths
+      run: |
+        PATTERN='file:///(home|Users|root)/|/(home|Users)/[^/[:space:]"'"'"'`<>]+/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor)(/|[^A-Za-z0-9_-]|$)'
+        if git grep --cached -nIE "$PATTERN" -- {staged_files}; then
+          echo "ERROR: Machine-local paths found in staged files. Use repo-relative paths or owner/name."
+          exit 1
+        else
+          status=$?
+        fi
+        if [ "$status" -gt 1 ]; then
+          echo "ERROR: git grep failed with exit code $status while scanning staged files."
+          exit 1
+        fi
+
+    - name: gitleaks
+      run: |
+        if ! command -v gitleaks >/dev/null 2>&1; then
+          echo "WARN: gitleaks not installed; skipping secret scan."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        gitleaks protect --staged --redact --no-banner
+
+    - name: php-syntax
+      glob: "*.php"
+      run: |
+        if ! command -v php >/dev/null 2>&1; then
+          echo "WARN: php not installed; skipping PHP syntax check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        for f in {staged_files}; do
+          php -l "$f" >/dev/null || exit 1
+        done
+
+    - name: php-mago
+      glob: "*.php"
+      run: |
+        if ! command -v mago >/dev/null 2>&1; then
+          echo "WARN: mago not installed; skipping Mago PHP lint."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        if [ "${MAGO_BLOCKING:-0}" = "1" ]; then
+          mago lint {staged_files}
+        else
+          mago lint {staged_files} || echo "WARN: mago lint reported findings (advisory)."
+        fi
+
+    - name: php-phpstan
+      glob: "*.php"
+      run: |
+        if [ ! -f phpstan.neon ] && [ ! -f phpstan.neon.dist ]; then
+          exit 0
+        fi
+        if [ -x vendor/bin/phpstan ]; then
+          phpstan_cmd="vendor/bin/phpstan"
+        elif command -v phpstan >/dev/null 2>&1; then
+          phpstan_cmd="phpstan"
+        else
+          echo "WARN: phpstan not installed; skipping PHPStan static analysis."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        "$phpstan_cmd" analyse --no-progress {staged_files}
+
+    - name: php-phpcs
+      glob: "*.php"
+      run: |
+        if [ ! -f phpcs.xml ] && [ ! -f phpcs.xml.dist ] && [ ! -f .phpcs.xml ] && [ ! -f .phpcs.xml.dist ]; then
+          exit 0
+        fi
+        if [ -x vendor/bin/phpcs ]; then
+          phpcs_cmd="vendor/bin/phpcs"
+        elif command -v phpcs >/dev/null 2>&1; then
+          phpcs_cmd="phpcs"
+        else
+          echo "WARN: phpcs not installed; skipping PHPCS/WPCS check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        if [ "${PHPCS_BLOCKING:-0}" = "1" ]; then
+          "$phpcs_cmd" -q {staged_files}
+        else
+          "$phpcs_cmd" -q {staged_files} || echo "WARN: phpcs reported coding-standard findings (advisory)."
+        fi
+
+    - name: composer-validate
+      glob: "{composer.json,composer.lock}"
+      run: |
+        if [ ! -f composer.json ]; then exit 0; fi
+        if ! command -v composer >/dev/null 2>&1; then
+          echo "WARN: composer not installed; skipping composer.json validation."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        composer validate --strict --no-check-publish
+
+    - name: js-oxlint-or-node
+      glob: "*.{js,jsx,mjs,cjs,ts,tsx}"
+      run: |
+        if command -v oxlint >/dev/null 2>&1; then
+          oxlint {staged_files}
+        elif command -v node >/dev/null 2>&1; then
+          for f in {staged_files}; do
+            case "$f" in
+              *.js | *.mjs | *.cjs) node --check "$f" || exit 1 ;;
+            esac
+          done
+        else
+          echo "WARN: neither oxlint nor node is installed; skipping JS check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+
+    - name: typos
+      run: |
+        if ! command -v typos >/dev/null 2>&1; then
+          echo "WARN: typos not installed; skipping source spell check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        typos {staged_files}
+
+    - name: markdown-rumdl
+      glob: "*.md"
+      stage_fixed: true
+      run: |
+        if ! command -v rumdl >/dev/null 2>&1; then
+          echo "WARN: rumdl not installed; skipping Markdown lint."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        rumdl check --fix {staged_files}
+
+    - name: agent-config-agnix
+      glob: "{AGENTS.md,CLAUDE.md,GEMINI.md,**/SKILL.md,.claude/settings*.json}"
+      run: |
+        if command -v agnix >/dev/null 2>&1; then
+          cmd="agnix"
+        elif command -v uvx >/dev/null 2>&1; then
+          cmd="uvx --no-build agnix@0.65.1"
+        else
+          echo "WARN: agnix/uvx not installed; skipping agent config lint."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        if [ "${AGNIX_BLOCKING:-0}" = "1" ]; then
+          $cmd {staged_files}
+        else
+          $cmd {staged_files} || echo "WARN: agnix reported agent-config findings (advisory)."
+        fi
+
+    - name: shellcheck
+      glob: "*.sh"
+      run: |
+        if command -v shellcheck >/dev/null 2>&1; then
+          shellcheck {staged_files}
+        else
+          echo "WARN: shellcheck not installed; falling back to bash -n (syntax only)."
+          for f in {staged_files}; do
+            bash -n "$f" || exit 1
+          done
+        fi
+
+    - name: workflow-audit
+      glob: ".github/workflows/*.{yml,yaml}"
+      run: |
+        status=0
+        if command -v actionlint >/dev/null 2>&1; then
+          actionlint -ignore 'reusable workflow call.*not following the format' {staged_files} || status=1
+        else
+          echo "WARN: actionlint not installed; skipping workflow syntax validation."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
+        fi
+        if command -v zizmor >/dev/null 2>&1; then
+          zizmor --format=plain {staged_files} || status=1
+        else
+          echo "WARN: zizmor not installed; skipping workflow security audit."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
+        fi
+        if [ "$status" -ne 0 ]; then exit 1; fi
+
+pre-push:
+  parallel: true
+  jobs:
+    - name: phpunit
+      run: |
+        cfg=""
+        for candidate in phpunit.xml phpunit.xml.dist tests/phpunit.xml; do
+          if [ -f "$candidate" ]; then cfg="$candidate"; break; fi
+        done
+        if [ -z "$cfg" ]; then exit 0; fi
+        if [ -x vendor/bin/phpunit ]; then
+          vendor/bin/phpunit -c "$cfg"
+        elif command -v phpunit >/dev/null 2>&1; then
+          phpunit -c "$cfg"
+        else
+          echo "WARN: phpunit not installed; skipping PHPUnit suite."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+
+    - name: composer-audit
+      run: |
+        if [ ! -f composer.lock ]; then exit 0; fi
+        if ! command -v composer >/dev/null 2>&1; then
+          echo "WARN: composer not installed; skipping composer audit."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        composer audit --no-interaction || echo "WARN: composer audit reported advisories (advisory)."
+
+    - name: npm-audit-and-test
+      run: |
+        if [ ! -f package.json ]; then exit 0; fi
+        if ! command -v npm >/dev/null 2>&1; then
+          echo "WARN: npm not installed; skipping npm checks."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        if [ -f package-lock.json ]; then
+          if [ "${NPM_AUDIT_BLOCKING:-0}" = "1" ]; then
+            npm audit --audit-level=high
+          else
+            npm audit --audit-level=high || echo "WARN: npm audit reported high/critical advisories (advisory)."
+          fi
+        fi
+        if [ -d node_modules ] && command -v jq >/dev/null 2>&1 && jq -e '.scripts.test // empty' package.json >/dev/null 2>&1; then
+          npm test -- --watchAll=false
+        fi
+
+    - name: qlty-check
+      run: |
+        if ! command -v qlty >/dev/null 2>&1; then
+          echo "WARN: qlty not installed; skipping Qlty lint."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        if [ ! -f .qlty/qlty.toml ]; then
+          echo "WARN: .qlty/qlty.toml not found; skipping Qlty check (run qlty init)."
+          exit 0
+        fi
+        qlty check --no-progress || echo "WARN: qlty reported lint findings (advisory)."

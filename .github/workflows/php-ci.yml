@@ -1,0 +1,271 @@
+name: PHP & WordPress CI
+
+# Reusable CI workflow for PHP 8.1+ and WordPress plugin repositories.
+# Includes PHP syntax linting, Composer strict validation & audit, PHPUnit,
+# PHPStan 2 (with WordPress stubs), PHPCS/WPCS, Mago, and optional hybrid JS checks.
+
+on:
+  workflow_call:
+    inputs:
+      php_version:
+        description: PHP version to run in CI (e.g. 8.1, 8.3, 8.4).
+        type: string
+        default: "8.3"
+      working_directory:
+        description: Working directory relative to repository root.
+        type: string
+        default: "."
+      composer_install:
+        description: Run composer install (including dev dependencies) before tests and analysis.
+        type: boolean
+        default: true
+      phpunit_config:
+        description: Optional PHPUnit config path (auto-detects phpunit.xml, phpunit.xml.dist, or tests/phpunit.xml when empty).
+        type: string
+        default: ""
+      run_phpstan:
+        description: Run PHPStan static analysis when phpstan.neon or phpstan.neon.dist exists.
+        type: boolean
+        default: true
+      phpstan_blocking:
+        description: Fail the job when PHPStan reports errors (false = advisory).
+        type: boolean
+        default: false
+      run_phpcs:
+        description: Run PHPCS when phpcs.xml* or .phpcs.xml* exists.
+        type: boolean
+        default: true
+      phpcs_blocking:
+        description: Fail the job when PHPCS reports errors (false = advisory).
+        type: boolean
+        default: false
+      run_mago:
+        description: Run Mago PHP linter.
+        type: boolean
+        default: false
+      mago_blocking:
+        description: Fail the job when Mago reports findings (false = advisory).
+        type: boolean
+        default: false
+      run_js_checks:
+        description: Run hybrid Node/npm audit, lint, and Jest/test checks when package.json exists.
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  php-lint-and-test:
+    name: PHP Lint, Composer & PHPUnit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ inputs.php_version }}
+          tools: composer:v2
+          coverage: none
+
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Composer packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-composer-${{ inputs.php_version }}-${{ hashFiles('**/composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-composer-${{ inputs.php_version }}-
+
+      - name: PHP syntax check (php -l)
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              vendor/* | */vendor/*) continue ;;
+            esac
+            php -l "$file" >/dev/null || failed=1
+          done < <(git ls-files -z '*.php')
+          exit "$failed"
+
+      - name: Validate composer.json and install dependencies
+        env:
+          DO_COMPOSER_INSTALL: ${{ inputs.composer_install }}
+        run: |
+          set -euo pipefail
+          if [ ! -f composer.json ]; then exit 0; fi
+          composer validate --strict --no-check-publish
+          if [ "$DO_COMPOSER_INSTALL" = "true" ]; then
+            composer install --no-interaction --no-progress --prefer-dist
+          fi
+
+      - name: Composer security audit
+        run: |
+          set -euo pipefail
+          if [ ! -f composer.lock ]; then exit 0; fi
+          composer audit --no-interaction
+
+      - name: Run PHPUnit
+        env:
+          INPUT_PHPUNIT_CONFIG: ${{ inputs.phpunit_config }}
+        run: |
+          set -euo pipefail
+          cfg="$INPUT_PHPUNIT_CONFIG"
+          if [ -z "$cfg" ]; then
+            for candidate in phpunit.xml phpunit.xml.dist tests/phpunit.xml; do
+              if [ -f "$candidate" ]; then cfg="$candidate"; break; fi
+            done
+          fi
+          if [ -z "$cfg" ]; then
+            echo "No PHPUnit configuration found; skipping."
+            exit 0
+          fi
+          if [ -x vendor/bin/phpunit ]; then
+            vendor/bin/phpunit -c "$cfg"
+          elif command -v phpunit >/dev/null 2>&1; then
+            phpunit -c "$cfg"
+          else
+            echo "::warning::PHPUnit config ($cfg) found but phpunit binary is not installed."
+          fi
+
+  php-static-analysis:
+    name: PHP Static Analysis (PHPStan / PHPCS / Mago)
+    if: ${{ inputs.run_phpstan || inputs.run_phpcs || inputs.run_mago }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ inputs.php_version }}
+          tools: composer:v2
+          coverage: none
+
+      - name: Install Composer dependencies (if present)
+        env:
+          DO_COMPOSER_INSTALL: ${{ inputs.composer_install }}
+        run: |
+          set -euo pipefail
+          if [ -f composer.json ] && [ "$DO_COMPOSER_INSTALL" = "true" ]; then
+            composer install --no-interaction --no-progress --prefer-dist
+          fi
+
+      - name: Run PHPStan
+        if: ${{ inputs.run_phpstan }}
+        id: run-phpstan
+        continue-on-error: ${{ !inputs.phpstan_blocking }}
+        run: |
+          set -euo pipefail
+          if [ ! -f phpstan.neon ] && [ ! -f phpstan.neon.dist ]; then
+            echo "No phpstan.neon* found; skipping PHPStan."
+            exit 0
+          fi
+          if [ -x vendor/bin/phpstan ]; then
+            vendor/bin/phpstan analyse --no-progress --error-format=github
+          else
+            phpstan_dir="${RUNNER_TEMP:-/tmp}/emcp-phpstan"
+            mkdir -p "$phpstan_dir"
+            composer --working-dir="$phpstan_dir" require --no-interaction --no-progress phpstan/phpstan:^2.0 szepeviktor/phpstan-wordpress:^2.0
+            "$phpstan_dir/vendor/bin/phpstan" analyse --no-progress --error-format=github
+          fi
+
+      - name: Emit advisory notice on PHPStan findings
+        if: steps.run-phpstan.outcome == 'failure' && !inputs.phpstan_blocking
+        run: echo "::warning::PHPStan reported static analysis findings (advisory mode; set phpstan_blocking=true to enforce)."
+
+      - name: Run PHPCS
+        if: ${{ inputs.run_phpcs }}
+        id: run-phpcs
+        continue-on-error: ${{ !inputs.phpcs_blocking }}
+        run: |
+          set -euo pipefail
+          if [ ! -f phpcs.xml ] && [ ! -f phpcs.xml.dist ] && [ ! -f .phpcs.xml ] && [ ! -f .phpcs.xml.dist ]; then
+            echo "No phpcs.xml* found; skipping PHPCS."
+            exit 0
+          fi
+          if [ -x vendor/bin/phpcs ]; then
+            vendor/bin/phpcs -q
+          elif command -v phpcs >/dev/null 2>&1; then
+            phpcs -q
+          else
+            echo "::warning::PHPCS config found but phpcs is not installed."
+          fi
+
+      - name: Emit advisory notice on PHPCS findings
+        if: steps.run-phpcs.outcome == 'failure' && !inputs.phpcs_blocking
+        run: echo "::warning::PHPCS reported coding-standard findings (advisory mode; set phpcs_blocking=true to enforce)."
+
+      - name: Run Mago linter
+        if: ${{ inputs.run_mago }}
+        id: run-mago
+        continue-on-error: ${{ !inputs.mago_blocking }}
+        run: |
+          set -euo pipefail
+          if ! command -v mago >/dev/null 2>&1; then
+            echo "::warning::mago is not installed on runner; skipping."
+            exit 0
+          fi
+          mago lint
+
+      - name: Emit advisory notice on Mago findings
+        if: steps.run-mago.outcome == 'failure' && !inputs.mago_blocking
+        run: echo "::warning::Mago reported lint findings (advisory mode; set mago_blocking=true to enforce)."
+
+  js-quality:
+    name: Hybrid JS / CSS Quality & Audit
+    if: ${{ inputs.run_js_checks }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "20"
+
+      - name: Install npm dependencies, audit, lint, and test
+        run: |
+          set -euo pipefail
+          if [ ! -f package.json ]; then exit 0; fi
+          if [ -f package-lock.json ]; then
+            npm ci
+            npm audit --audit-level=high
+          fi
+          if jq -e '.scripts["lint:js"] // empty' package.json >/dev/null 2>&1; then
+            npm run lint:js
+          fi
+          if jq -e '.scripts["lint:style"] // empty' package.json >/dev/null 2>&1; then
+            npm run lint:style
+          fi
+          if jq -e '.scripts.test // empty' package.json >/dev/null 2>&1; then
+            npm test -- --watchAll=false
+          fi
