@@ -50,6 +50,18 @@
       "sync_rumdl_config": true,
       "sync_typos_config": true
     },
+    "rust-bun": {
+      "description": "Hybrid Rust Cargo + Bun/Biome TypeScript projects with Fallow dead-code gates",
+      "lefthook_template": "templates/lefthook/rust-bun.yml",
+      "sync_skills": true,
+      "sync_actionlint_config": true,
+      "sync_editorconfig": true,
+      "sync_biome_config": true,
+      "claude_settings_template": "templates/claude/settings/rust-bun.json",
+      "sync_claude_hooks": true,
+      "sync_rumdl_config": true,
+      "sync_typos_config": true
+    },
     "cpp-cmake": {
       "description": "Native C++ / CMake projects with clang-format",
       "lefthook_template": "templates/lefthook/cpp-cmake.yml",
@@ -234,6 +246,36 @@
       "protected_ruleset": true,
       "self_hosted_runner": false,
       "license_default": "gpl-2.0",
+      "secret_exceptions": []
+    },
+    {
+      "name": "strixd",
+      "tier": 1,
+      "profile": "rust-bun",
+      "actions_enabled": true,
+      "protected_ruleset": true,
+      "self_hosted_runner": false,
+      "license_default": "apache-2.0",
+      "secret_exceptions": []
+    },
+    {
+      "name": "strixd-runners",
+      "tier": 1,
+      "profile": "universal",
+      "actions_enabled": true,
+      "protected_ruleset": true,
+      "self_hosted_runner": true,
+      "license_default": "apache-2.0",
+      "secret_exceptions": []
+    },
+    {
+      "name": "strixd-recipes",
+      "tier": 1,
+      "profile": "universal",
+      "actions_enabled": true,
+      "protected_ruleset": true,
+      "self_hosted_runner": false,
+      "license_default": "apache-2.0",
       "secret_exceptions": []
     }
   ],
