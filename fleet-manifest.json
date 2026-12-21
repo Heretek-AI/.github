@@ -189,16 +189,6 @@
       "secret_exceptions": []
     },
     {
-      "name": "arcane-repo",
-      "tier": 2,
-      "profile": "python-uv",
-      "actions_enabled": true,
-      "protected_ruleset": false,
-      "self_hosted_runner": false,
-      "license_default": "apache-2.0",
-      "secret_exceptions": []
-    },
-    {
       "name": "bodycam-unfuck",
       "tier": 2,
       "profile": "python-uv",
