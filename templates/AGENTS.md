@@ -22,6 +22,7 @@ command output, a file and line. State what was not run.
   - `security-review`: structured threat-model-first security review
   - `adversarial-audit-prompt`: repeatable three-subagent adversarial audit prompt builder
   - `spoonfeeder`: verified milestone-by-milestone implementation brief builder
+  - `fleet-feedback-report`: reports shared CI, hook, skill, or repeated SonarQube findings to `Heretek-AI/.github/issues`
 - **Claude Code Hooks (`.claude/settings.json` + `.claude/hooks/*.sh`):** Managed by `Heretek-AI/.github` fleet-sync. Enforces `PreToolUse` guards against destructive shell/git commands and edits to `.env`/key/fleet-managed files, runs fast `PostToolUse` single-file formatting/linting, and runs a lightweight `Stop` diff-hygiene check. Put personal overrides in `.claude/settings.local.json` (gitignored).
 - **Lefthook v2 (`lefthook.yml`):** Run `lefthook install` after cloning and `lefthook run pre-commit` before committing. Heavy dead-code, dependency-hygiene, and test checks run on `pre-push`. Put local overrides in `lefthook-local.yml`.
 

@@ -64,6 +64,7 @@ Conforms to the [Agent Skills Open Specification](https://agentskills.io/specifi
 | [`skills/security-review/SKILL.md`](skills/security-review/SKILL.md) | Runs a structured threat-model-first security review (attack-surface mapping, sink/source tracing, verified findings, minimal safe patch) |
 | [`skills/adversarial-audit-prompt/SKILL.md`](skills/adversarial-audit-prompt/SKILL.md) | Generates a repeatable three-subagent adversarial audit prompt (`PROMPT_ADVERSARIAL_FLEET_AUDIT.md`) grounded in repository reality |
 | [`skills/spoonfeeder/SKILL.md`](skills/spoonfeeder/SKILL.md) | Specs a build, verifies risky facts empirically, and writes a milestone-by-milestone prompt for a weaker coding agent |
+| [`skills/fleet-feedback-report/SKILL.md`](skills/fleet-feedback-report/SKILL.md) | Reports bugs, gaps, or repeated SonarQube/linter findings in shared CI workflows, hooks, or skills to `Heretek-AI/.github/issues` |
 
 ## 5. Organization Hardening Controls
 
