@@ -186,7 +186,7 @@ jobs:
       - name: Upload to Codecov
         if: always() && inputs.upload_codecov && steps.coverage.outcome != 'skipped'
         continue-on-error: ${{ !inputs.blocking }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           use_oidc: true
@@ -231,9 +231,10 @@ jobs:
           bun-version: 1.4.5
 
       - name: Setup node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
 
       - name: Run tests with coverage
         id: coverage
@@ -243,11 +244,16 @@ jobs:
         run: |
           set -euo pipefail
           cd "$SCAN_TARGET"
-          if [ -f bun.lockb ] && command -v bun >/dev/null 2>&1; then
+          if { [ -f bun.lock ] || [ -f bun.lockb ]; } && command -v bun >/dev/null 2>&1; then
+            bun install --frozen-lockfile --ignore-scripts
             bun test --coverage --coverage-reporter=lcov --coverage-reporter=text || exit $?
           elif [ -f package.json ] && command -v bun >/dev/null 2>&1 && grep -q '"test".*bun' package.json; then
+            echo "WARN: no bun.lock/bun.lockb found; skipping unlocked bun install."
             bun test --coverage --coverage-reporter=lcov --coverage-reporter=text || exit $?
           elif command -v node >/dev/null 2>&1; then
+            if [ -f package-lock.json ]; then
+              npm ci --ignore-scripts
+            fi
             # Node built-in coverage (Node 22+ writes coverage/lcov.info).
             # Run without `|| exit` so the c8 fallback below stays reachable
             # when node --test fails (e.g. Jest/Vitest repos) or emits no lcov.
@@ -305,7 +311,7 @@ jobs:
       - name: Upload to Codecov
         if: always() && inputs.upload_codecov && steps.coverage.outcome != 'skipped'
         continue-on-error: ${{ !inputs.blocking }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           use_oidc: true
@@ -392,7 +398,7 @@ jobs:
       - name: Upload to Codecov
         if: always() && inputs.upload_codecov && steps.coverage.outcome != 'skipped'
         continue-on-error: ${{ !inputs.blocking }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           use_oidc: true
