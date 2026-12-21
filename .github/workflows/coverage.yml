@@ -245,10 +245,10 @@ jobs:
           set -euo pipefail
           cd "$SCAN_TARGET"
           if { [ -f bun.lock ] || [ -f bun.lockb ]; } && command -v bun >/dev/null 2>&1; then
-            bun install --frozen-lockfile
+            bun install --frozen-lockfile --ignore-scripts
             bun test --coverage --coverage-reporter=lcov --coverage-reporter=text || exit $?
           elif [ -f package.json ] && command -v bun >/dev/null 2>&1 && grep -q '"test".*bun' package.json; then
-            bun install
+            echo "WARN: no bun.lock/bun.lockb found; skipping unlocked bun install."
             bun test --coverage --coverage-reporter=lcov --coverage-reporter=text || exit $?
           elif command -v node >/dev/null 2>&1; then
             if [ -f package-lock.json ]; then
