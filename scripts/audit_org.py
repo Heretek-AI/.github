@@ -724,6 +724,9 @@ def check_repo(
 
     entry = managed.get(name)
     allowed_exceptions = set(entry.get("secret_exceptions", [])) if entry else set()
+    allowed_var_exceptions = (
+        set(entry.get("variable_exceptions", [])) if entry else set()
+    )
 
     repo_meta = gh_api_checked(
         f"/repos/{org}/{name}/actions/secrets",
@@ -755,7 +758,7 @@ def check_repo(
         for var_item in var_entries
         if isinstance(var_item, dict)
         and isinstance(var_item.get("name"), str)
-        and var_item.get("name") not in allowed_exceptions
+        and var_item.get("name") not in allowed_var_exceptions
     ]
     if unexpected_entries:
         info["p0"].append(

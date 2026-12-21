@@ -148,7 +148,9 @@
       "self_hosted_runner": true,
       "license_default": "mit",
       "secret_exceptions": [
-        "APP_PRIVATE_KEY",
+        "APP_PRIVATE_KEY"
+      ],
+      "variable_exceptions": [
         "APP_ID",
         "APP_CLIENT_ID",
         "STX_HALO_ENABLED"
@@ -246,7 +248,8 @@
       "protected_ruleset": true,
       "self_hosted_runner": false,
       "license_default": "apache-2.0",
-      "secret_exceptions": [
+      "secret_exceptions": [],
+      "variable_exceptions": [
         "DEAD_CODE_BLOCKING"
       ]
     },
