@@ -5,8 +5,9 @@
 #   * When a tool is not installed, the job prints
 #     `WARN: <tool> not installed; skipping <check>` and that check is skipped, so a
 #     workstation without the full toolchain can still commit.
-#   * Export LEFTHOOK_STRICT=1 to turn every missing required tool into a hard failure.
-#     CI must set it, so a missing tool can never silently disable a gate.
+#   * Missing required tools FAIL CLOSED by default (LEFTHOOK_STRICT unset or !=0).
+#     Set LEFTHOOK_STRICT=0 only as an explicit local opt-out; CI still enforces every gate
+#     and the anti-bypass CI step refuses merges that skipped gates.
 #   * An installed tool that fails always fails the job, except checks explicitly
 #     documented below as advisory (mago/phpcs/composer-audit/npm-audit/qlty unless toggled).
 min_version: 2.2.4
@@ -32,7 +33,7 @@ pre-commit:
       run: |
         if ! command -v gitleaks >/dev/null 2>&1; then
           echo "WARN: gitleaks not installed; skipping secret scan."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         gitleaks protect --staged --redact --no-banner
@@ -42,7 +43,7 @@ pre-commit:
       run: |
         if ! command -v php >/dev/null 2>&1; then
           echo "WARN: php not installed; skipping PHP syntax check."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         for f in {staged_files}; do
@@ -54,7 +55,7 @@ pre-commit:
       run: |
         if ! command -v mago >/dev/null 2>&1; then
           echo "WARN: mago not installed; skipping Mago PHP lint."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         if [ "${MAGO_BLOCKING:-0}" = "1" ]; then
@@ -75,7 +76,7 @@ pre-commit:
           phpstan_cmd="phpstan"
         else
           echo "WARN: phpstan not installed; skipping PHPStan static analysis."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         "$phpstan_cmd" analyse --no-progress {staged_files}
@@ -92,7 +93,7 @@ pre-commit:
           phpcs_cmd="phpcs"
         else
           echo "WARN: phpcs not installed; skipping PHPCS/WPCS check."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         if [ "${PHPCS_BLOCKING:-0}" = "1" ]; then
@@ -107,7 +108,7 @@ pre-commit:
         if [ ! -f composer.json ]; then exit 0; fi
         if ! command -v composer >/dev/null 2>&1; then
           echo "WARN: composer not installed; skipping composer.json validation."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         composer validate --strict --no-check-publish
@@ -125,7 +126,7 @@ pre-commit:
           done
         else
           echo "WARN: neither oxlint nor node is installed; skipping JS check."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
 
@@ -133,7 +134,7 @@ pre-commit:
       run: |
         if ! command -v typos >/dev/null 2>&1; then
           echo "WARN: typos not installed; skipping source spell check."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         typos {staged_files}
@@ -144,7 +145,7 @@ pre-commit:
       run: |
         if ! command -v rumdl >/dev/null 2>&1; then
           echo "WARN: rumdl not installed; skipping Markdown lint."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         rumdl check --fix {staged_files}
@@ -158,7 +159,7 @@ pre-commit:
           cmd="uvx --no-build agnix@0.65.1"
         else
           echo "WARN: agnix/uvx not installed; skipping agent config lint."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         if [ "${AGNIX_BLOCKING:-0}" = "1" ]; then
@@ -174,6 +175,7 @@ pre-commit:
           shellcheck {staged_files}
         else
           echo "WARN: shellcheck not installed; falling back to bash -n (syntax only)."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           for f in {staged_files}; do
             bash -n "$f" || exit 1
           done
@@ -187,13 +189,13 @@ pre-commit:
           actionlint -ignore 'reusable workflow call.*not following the format' {staged_files} || status=1
         else
           echo "WARN: actionlint not installed; skipping workflow syntax validation."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; status=1; fi
         fi
         if command -v zizmor >/dev/null 2>&1; then
           zizmor --format=plain {staged_files} || status=1
         else
           echo "WARN: zizmor not installed; skipping workflow security audit."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; status=1; fi
         fi
         if [ "$status" -ne 0 ]; then exit 1; fi
 
@@ -213,7 +215,7 @@ pre-push:
           phpunit -c "$cfg"
         else
           echo "WARN: phpunit not installed; skipping PHPUnit suite."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
 
@@ -222,7 +224,7 @@ pre-push:
         if [ ! -f composer.lock ]; then exit 0; fi
         if ! command -v composer >/dev/null 2>&1; then
           echo "WARN: composer not installed; skipping composer audit."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         composer audit --no-interaction || echo "WARN: composer audit reported advisories (advisory)."
@@ -232,7 +234,7 @@ pre-push:
         if [ ! -f package.json ]; then exit 0; fi
         if ! command -v npm >/dev/null 2>&1; then
           echo "WARN: npm not installed; skipping npm checks."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         if [ -f package-lock.json ]; then
@@ -250,7 +252,7 @@ pre-push:
       run: |
         if ! command -v qlty >/dev/null 2>&1; then
           echo "WARN: qlty not installed; skipping Qlty lint."
-          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
           exit 0
         fi
         if [ ! -f .qlty/qlty.toml ]; then
