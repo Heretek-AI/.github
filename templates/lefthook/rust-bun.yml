@@ -121,6 +121,7 @@ pre-commit:
           shellcheck {staged_files}
         else
           echo "WARN: shellcheck not installed; falling back to bash -n (syntax only)."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
           for f in {staged_files}; do
             bash -n "$f" || exit 1
           done
@@ -154,8 +155,7 @@ pre-push:
           if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
           exit 0
         fi
-        cargo clippy --all-targets -- -D warnings
-        cargo test
+        cargo clippy --all-targets -- -D warnings && cargo test
 
     - name: cargo-machete
       run: |
