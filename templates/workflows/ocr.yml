@@ -32,7 +32,9 @@ on:
     types: [created]
 
 permissions:
-  contents: read
+  # contents: write is required by ocr-review.yml's resolve_outdated: 'true'
+  # (GitHub gates the resolveReviewThread mutation on repository write scope).
+  contents: write
   pull-requests: write
 
 jobs:
