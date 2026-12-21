@@ -246,7 +246,9 @@
       "protected_ruleset": true,
       "self_hosted_runner": false,
       "license_default": "apache-2.0",
-      "secret_exceptions": []
+      "secret_exceptions": [
+        "DEAD_CODE_BLOCKING"
+      ]
     },
     {
       "name": "strixd-runners",
