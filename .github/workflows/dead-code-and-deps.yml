@@ -76,6 +76,7 @@ jobs:
         env:
           STACK_INPUT: ${{ inputs.stack }}
           INPUT_BLOCKING: ${{ inputs.blocking }}
+          SCAN_TARGET: ${{ inputs.target }}
           # Per-repo ratchet: setting the `DEAD_CODE_BLOCKING` repository
           # (or organization) variable to 'true' flips this run to blocking
           # with no workflow edit. `vars` resolves against the caller
@@ -89,6 +90,10 @@ jobs:
           run_rust=false
           run_godot=false
           run_go=false
+          go_mod="go.mod"
+          if [ "$SCAN_TARGET" != "." ]; then
+            go_mod="${SCAN_TARGET%/}/go.mod"
+          fi
           case "$STACK_INPUT" in
             python) run_python=true ;;
             js-ts) run_jsts=true ;;
@@ -99,14 +104,15 @@ jobs:
               run_jsts=true
               run_rust=true
               run_godot=true
-              run_go=true
+              # Only add Go when the requested target actually has a module.
+              if [ -f "$go_mod" ]; then run_go=true; fi
               ;;
             auto)
               [ -f pyproject.toml ] && run_python=true
               [ -f package.json ] && run_jsts=true
               [ -f Cargo.toml ] && run_rust=true
               [ -f project.godot ] && run_godot=true
-              [ -f go.mod ] && run_go=true
+              [ -f "$go_mod" ] && run_go=true
               ;;
             *)
               echo "::error::Unsupported stack '$STACK_INPUT' (expected auto, python, js-ts, rust, godot, go, or all)."
@@ -287,12 +293,48 @@ jobs:
           go-version-file: ${{ inputs.target == '.' && 'go.mod' || format('{0}/go.mod', inputs.target) }}
           cache: false
 
-      - name: Install govulncheck and deadcode
+      # Build the tools from a checksum-locked tools module (go.mod + go.sum)
+      # instead of `go install pkg@version`, which SonarCloud flags as
+      # githubactions:S8545 (dependency versions not locked by a lock file).
+      - name: Build govulncheck and deadcode from locked tools module
         run: |
           set -euo pipefail
-          # -mod=readonly locks the install to verified module versions (Sonar S8545).
-          go install -mod=readonly golang.org/x/vuln/cmd/govulncheck@v1.11.0
-          go install -mod=readonly golang.org/x/tools/cmd/deadcode@v0.54.0
+          tools_dir="$(mktemp -d)"
+          cat >"$tools_dir/go.mod" <<'EOF'
+          module github.com/Heretek-AI/noosphere-ci-tools
+
+          go 1.26.0
+
+          tool (
+              golang.org/x/tools/cmd/deadcode
+              golang.org/x/vuln/cmd/govulncheck
+          )
+
+          require (
+              golang.org/x/mod v0.44.0 // indirect
+              golang.org/x/sync v0.25.0 // indirect
+              golang.org/x/sys v0.51.0 // indirect
+              golang.org/x/telemetry v0.0.0-20261209163622-71384a4e5764 // indirect
+              golang.org/x/tools v0.54.0 // indirect
+              golang.org/x/vuln v1.11.0 // indirect
+          )
+          EOF
+          cat >"$tools_dir/go.sum" <<'EOF'
+          golang.org/x/mod v0.44.0 h1:hg0fDBZ88WVX4qybWUskhnZCKlW/QT+FsC6RL0a8DhQ=
+          golang.org/x/mod v0.44.0/go.mod h1:xvLutBHi5/CniiRvjdOQFmiqkA+6W75eqB/YrRpUnVo=
+          golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
+          golang.org/x/sync v0.25.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
+          golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+          golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+          golang.org/x/telemetry v0.0.0-20261209163622-71384a4e5764 h1:XplrEqtxVjqv0/q3JqrSiNv3cZ2rnrDKYxmn4aVW0oM=
+          golang.org/x/telemetry v0.0.0-20261209163622-71384a4e5764/go.mod h1:+WIkmvIFBubGOOQqxJzhKIAhk4DhcQRH5I6M+rK2o+M=
+          golang.org/x/tools v0.54.0 h1:tT+OZzQ57B3lzu8qJEP7Wuw9EENlPGHJp/r5wQk2JYY=
+          golang.org/x/tools v0.54.0/go.mod h1:yM00D0osYal/XCryfZXls84vNTsvWhi1iUF433evBo8=
+          golang.org/x/vuln v1.11.0 h1:iRXbH7VKDQgmgSut6EX60AYCaBK9i5DWWe7jpwj7QWw=
+          golang.org/x/vuln v1.11.0/go.mod h1:deI1+msYNevCuipdZeBMI1N1btUfe3d0Oj4pxrdkSQ8=
+          EOF
+          (cd "$tools_dir" && go build -mod=readonly -o "$RUNNER_TEMP/govulncheck" golang.org/x/vuln/cmd/govulncheck)
+          (cd "$tools_dir" && go build -mod=readonly -o "$RUNNER_TEMP/deadcode" golang.org/x/tools/cmd/deadcode)
 
       - name: Run govulncheck
         id: govulncheck
@@ -302,7 +344,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$SCAN_TARGET"
-          "$(go env GOPATH)/bin/govulncheck" ./...
+          "$RUNNER_TEMP/govulncheck" ./...
 
       - name: Emit advisory warning on govulncheck findings
         if: steps.govulncheck.outcome == 'failure' && needs.detect.outputs.blocking != 'true'
@@ -317,7 +359,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$SCAN_TARGET"
-          out="$("$(go env GOPATH)/bin/deadcode" ./...)"
+          out="$("$RUNNER_TEMP/deadcode" ./...)"
           if [ -n "$out" ]; then
             printf '%s\n' "$out"
             exit 1

@@ -120,7 +120,7 @@ assert_exit 0 "post-format: broken php exits 0 without crashing" "$POST_FORMAT" 
 printf 'package main\nfunc  main( ){}\n' >"$TMP_REPO/main.go"
 assert_exit 0 "post-format: go file exits 0" "$POST_FORMAT" "{\"tool_input\":{\"file_path\":\"$TMP_REPO/main.go\"}}" "$TMP_REPO"
 if command -v gofmt >/dev/null 2>&1; then
-	if gofmt -l "$TMP_REPO/main.go" | grep -q .; then
+	if ! unformatted="$(gofmt -l "$TMP_REPO/main.go")" || [ -n "$unformatted" ]; then
 		echo "FAIL: post-format: gofmt did not format main.go" >&2
 		failed=$((failed + 1))
 	else
