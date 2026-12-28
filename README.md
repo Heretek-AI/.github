@@ -34,6 +34,7 @@ The nine remaining caller templates (`triage`, `secrets`, `security-scan`, `sast
 | `python-uv` | Local-path check, `gitleaks`, `ruff check --fix`, `ruff format`, `taplo`, `shellcheck`, `actionlint`, `zizmor`, `uv lock --check`, `ty check` |
 | `node-zerodep` | Local-path check, `gitleaks`, `node --check`, `jq`, `shellcheck`, `actionlint`, `zizmor`, `node --test` |
 | `rust-cargo` | Local-path check, `gitleaks`, `cargo fmt --check`, `shellcheck`, `actionlint`, `zizmor`, `cargo clippy`, `cargo test` |
+| `go-react` | Local-path check, `gitleaks`, `gofmt -l`, `go vet`, `golangci-lint`, `biome check --write`, frontend `eslint`/`tsc --noEmit`, `shellcheck`, `actionlint`, `zizmor`, `go test ./...`, advisory `govulncheck` + `fallow` |
 | `cpp-cmake` | Local-path check, `gitleaks`, `clang-format --dry-run --Werror`, `shellcheck`, `actionlint`, `zizmor` |
 | `godot-gdscript` | Local-path check, `gitleaks`, `gdlint`, `gdformat --check`, `shellcheck`, `actionlint`, `zizmor` |
 | `universal` | Local-path check, `gitleaks`, `jq`, `shellcheck`, `actionlint`, `zizmor` |

@@ -1,0 +1,305 @@
+# Standardized Lefthook v2 configuration — Profile: go-react (Go + React/TypeScript + Biome + Fallow)
+# Managed by Heretek-AI/.github fleet-sync. Local overrides belong in lefthook-local.yml.
+#
+# Missing-tool policy (applies to every job in this profile):
+#   * When a tool is not installed, the job prints
+#     `WARN: <tool> not installed; skipping <check>` and that check is skipped, so a
+#     workstation without the full toolchain can still commit.
+#   * Missing required tools FAIL CLOSED by default (LEFTHOOK_STRICT unset or !=0).
+#     Set LEFTHOOK_STRICT=0 only as an explicit local opt-out; CI still enforces every gate
+#     and the anti-bypass CI step refuses merges that skipped gates.
+#   * An installed tool that fails always fails the job, except the checks explicitly
+#     documented below as advisory (govulncheck/fallow/qlty on pre-push).
+#     fallow-dead-code stays advisory unless FALLOW_BLOCKING=1 ratchets it to a hard gate.
+min_version: 2.2.4
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: no-local-paths
+      run: |
+        PATTERN='file:///(home|Users|root)/|/(home|Users)/[^/[:space:]"'"'"'`<>]+/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor)(/|[^A-Za-z0-9_-]|$)'
+        # Scan the git index (--cached), not the working tree, so the staged bytes are what
+        # gets checked even when the file on disk has been edited again since staging.
+        if git grep --cached -nIE "$PATTERN" -- {staged_files}; then
+          echo "ERROR: Machine-local paths found in staged files. Use repo-relative paths or owner/name."
+          exit 1
+        else
+          status=$?
+        fi
+        # grep exit 1 means "no match" (clean); anything above 1 is a real git grep failure.
+        if [ "$status" -gt 1 ]; then
+          echo "ERROR: git grep failed with exit code $status while scanning staged files."
+          exit 1
+        fi
+
+    - name: gitleaks
+      run: |
+        if ! command -v gitleaks >/dev/null 2>&1; then
+          echo "WARN: gitleaks not installed; skipping secret scan."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        gitleaks protect --staged --redact --no-banner
+
+    - name: gofmt
+      glob: "*.go"
+      run: |
+        if ! command -v gofmt >/dev/null 2>&1; then
+          echo "WARN: gofmt not installed; skipping Go format check."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        unformatted="$(gofmt -l {staged_files})"
+        if [ -n "$unformatted" ]; then
+          echo "ERROR: gofmt found unformatted Go files (run 'gofmt -w' on them):" >&2
+          printf '%s\n' "$unformatted" >&2
+          exit 1
+        fi
+
+    - name: go-vet
+      glob: "*.go"
+      run: |
+        if ! command -v go >/dev/null 2>&1; then
+          echo "WARN: go not installed; skipping go vet."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        go vet ./...
+
+    - name: golangci-lint
+      glob: "*.go"
+      run: |
+        if ! command -v golangci-lint >/dev/null 2>&1; then
+          echo "WARN: golangci-lint not installed; skipping Go lint check."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        golangci-lint run ./...
+
+    - name: biome-check
+      glob: "*.{js,ts,jsx,tsx,mjs,cjs,json,jsonc,css}"
+      stage_fixed: true
+      run: |
+        if command -v biome >/dev/null 2>&1; then
+          biome check --write --no-errors-on-unmatched {staged_files}
+        elif command -v bunx >/dev/null 2>&1; then
+          bunx --bun @biomejs/biome check --write --no-errors-on-unmatched {staged_files}
+        else
+          echo "WARN: biome/bunx not installed; skipping Biome check."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+
+    - name: frontend-eslint
+      glob: "*.{js,jsx,ts,tsx,mjs,cjs}"
+      run: |
+        if [ -f frontend/package.json ]; then
+          fe_dir=frontend
+        elif [ -f package.json ]; then
+          fe_dir=.
+        else
+          echo "WARN: no frontend package.json found; skipping ESLint check."
+          exit 0
+        fi
+        has_eslint_config=false
+        for cfg in "$fe_dir"/eslint.config.js "$fe_dir"/eslint.config.mjs "$fe_dir"/eslint.config.cjs "$fe_dir"/eslint.config.ts "$fe_dir"/.eslintrc "$fe_dir"/.eslintrc.js "$fe_dir"/.eslintrc.cjs "$fe_dir"/.eslintrc.json "$fe_dir"/.eslintrc.yml "$fe_dir"/.eslintrc.yaml; do
+          if [ -f "$cfg" ]; then
+            has_eslint_config=true
+            break
+          fi
+        done
+        if [ "$has_eslint_config" = false ]; then
+          echo "WARN: no ESLint config found; skipping ESLint check (Biome handles lint)."
+          exit 0
+        fi
+        if [ -x "$fe_dir/node_modules/.bin/eslint" ]; then
+          (cd "$fe_dir" && ./node_modules/.bin/eslint .)
+        elif command -v eslint >/dev/null 2>&1; then
+          (cd "$fe_dir" && eslint .)
+        else
+          echo "WARN: eslint not installed; skipping frontend ESLint check."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+
+    - name: frontend-typecheck
+      glob: "*.{js,jsx,ts,tsx,mjs,cjs}"
+      run: |
+        if [ -f frontend/package.json ]; then
+          fe_dir=frontend
+        elif [ -f package.json ]; then
+          fe_dir=.
+        else
+          echo "WARN: no frontend package.json found; skipping TypeScript check."
+          exit 0
+        fi
+        if [ ! -f "$fe_dir/tsconfig.json" ]; then
+          echo "WARN: no tsconfig.json found in $fe_dir; skipping TypeScript check."
+          exit 0
+        fi
+        if [ -x "$fe_dir/node_modules/.bin/tsc" ]; then
+          tsc_bin="./node_modules/.bin/tsc"
+        elif command -v tsc >/dev/null 2>&1; then
+          tsc_bin="tsc"
+        else
+          echo "WARN: tsc not installed; skipping frontend TypeScript check."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        # Project-reference solution tsconfigs (files: []) need --build to
+        # typecheck referenced projects; plain --noEmit exits 0 without checking.
+        if grep -q '"references"' "$fe_dir/tsconfig.json"; then
+          (cd "$fe_dir" && "$tsc_bin" --build --noEmit --pretty false)
+        else
+          (cd "$fe_dir" && "$tsc_bin" --noEmit --pretty false)
+        fi
+
+    - name: typos
+      run: |
+        if ! command -v typos >/dev/null 2>&1; then
+          echo "WARN: typos not installed; skipping source spell check."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        typos {staged_files}
+
+    - name: markdown-rumdl
+      glob: "*.md"
+      stage_fixed: true
+      run: |
+        if ! command -v rumdl >/dev/null 2>&1; then
+          echo "WARN: rumdl not installed; skipping Markdown lint."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        rumdl check --fix {staged_files}
+
+    - name: agent-config-agnix
+      glob: "{AGENTS.md,CLAUDE.md,GEMINI.md,**/SKILL.md,.claude/settings*.json}"
+      run: |
+        if command -v agnix >/dev/null 2>&1; then
+          cmd="agnix"
+        elif command -v uvx >/dev/null 2>&1; then
+          cmd="uvx --no-build agnix@0.65.1"
+        else
+          echo "WARN: agnix/uvx not installed; skipping agent config lint."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        # Blocking by default. Set AGNIX_BLOCKING=0 only to explicitly skip the local gate; CI still enforces agnix.
+        if [ "${AGNIX_BLOCKING:-1}" = "1" ]; then
+          $cmd {staged_files}
+        else
+          $cmd {staged_files} || echo "WARN: agnix reported agent-config findings (advisory; set AGNIX_BLOCKING=1 to block)."
+        fi
+
+    - name: shellcheck
+      glob: "*.sh"
+      run: |
+        if command -v shellcheck >/dev/null 2>&1; then
+          shellcheck {staged_files}
+        else
+          # `bash -n file1 file2` only parses the first file, so loop over all staged files.
+          echo "WARN: shellcheck not installed; falling back to bash -n (syntax only)."
+          for f in {staged_files}; do
+            bash -n "$f" || exit 1
+          done
+        fi
+
+    - name: workflow-audit
+      glob: ".github/workflows/*.{yml,yaml}"
+      run: |
+        # Accumulate status: a passing zizmor must never mask a failing actionlint (or vice versa).
+        status=0
+        if command -v actionlint >/dev/null 2>&1; then
+          actionlint -ignore 'reusable workflow call.*not following the format' {staged_files} || status=1
+        else
+          echo "WARN: actionlint not installed; skipping workflow syntax validation."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; status=1; fi
+        fi
+        if command -v zizmor >/dev/null 2>&1; then
+          zizmor --format=plain {staged_files} || status=1
+        else
+          echo "WARN: zizmor not installed; skipping workflow security audit."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; status=1; fi
+        fi
+        if [ "$status" -ne 0 ]; then exit 1; fi
+
+pre-push:
+  parallel: true
+  jobs:
+    - name: go-test
+      run: |
+        if ! command -v go >/dev/null 2>&1; then
+          echo "WARN: go not installed; skipping go test."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        go test ./...
+
+    - name: go-vulncheck
+      run: |
+        if ! command -v govulncheck >/dev/null 2>&1; then
+          echo "WARN: govulncheck not installed; skipping Go vulnerability check."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        govulncheck ./... || echo "WARN: govulncheck reported Go vulnerability findings (advisory)."
+
+    - name: fallow-health
+      run: |
+        if ! command -v fallow >/dev/null 2>&1; then
+          echo "WARN: fallow not installed; skipping JS/TS health check."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        if [ -f frontend/package.json ]; then
+          (cd frontend && fallow health --score) || echo "WARN: fallow reported JS/TS health or dead-code findings (advisory)."
+        elif [ -f package.json ]; then
+          fallow health --score || echo "WARN: fallow reported JS/TS health or dead-code findings (advisory)."
+        fi
+
+    - name: fallow-dead-code
+      run: |
+        if ! command -v fallow >/dev/null 2>&1; then
+          echo "WARN: fallow not installed; skipping JS/TS dead-code check."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        # Advisory by default. Set FALLOW_BLOCKING=1 (per-repo lefthook-local.yml or CI env)
+        # to ratchet this to a hard gate once the repo baseline is clean.
+        run_fallow() {
+          if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+            if [ "${FALLOW_BLOCKING:-0}" = "1" ]; then
+              fallow dead-code --no-cache --changed-since origin/main
+            else
+              fallow dead-code --no-cache --changed-since origin/main || echo "WARN: fallow reported dead-code findings (advisory)."
+            fi
+          else
+            echo "WARN: origin/main not found (shallow clone?); running full dead-code scan."
+            if [ "${FALLOW_BLOCKING:-0}" = "1" ]; then
+              fallow dead-code --no-cache
+            else
+              fallow dead-code --no-cache || echo "WARN: fallow reported dead-code findings (advisory)."
+            fi
+          fi
+        }
+        if [ -f frontend/package.json ]; then
+          (cd frontend && run_fallow)
+        elif [ -f package.json ]; then
+          run_fallow
+        fi
+
+    - name: qlty-check
+      run: |
+        if ! command -v qlty >/dev/null 2>&1; then
+          echo "WARN: qlty not installed; skipping Qlty lint."
+          if [ "${LEFTHOOK_STRICT:-1}" != "0" ]; then echo "ERROR: required tool missing (set LEFTHOOK_STRICT=0 only to explicitly skip local gates; CI still enforces them)." >&2; exit 1; fi
+          exit 0
+        fi
+        if [ ! -f .qlty/qlty.toml ]; then
+          echo "WARN: .qlty/qlty.toml not found; skipping Qlty check (run qlty init)."
+          exit 0
+        fi
+        qlty check --no-progress || echo "WARN: qlty reported lint findings (advisory)."

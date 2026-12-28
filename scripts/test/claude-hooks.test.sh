@@ -11,27 +11,27 @@ passed=0
 failed=0
 
 assert_exit() {
-  local expected="$1" label="$2" hook="$3" payload="$4" env_dir="${5:-}"
-  local rc=0
-  if [ -n "$env_dir" ]; then
-    CLAUDE_PROJECT_DIR="$env_dir" bash "$hook" <<<"$payload" >/dev/null 2>&1 || rc=$?
-  else
-    bash "$hook" <<<"$payload" >/dev/null 2>&1 || rc=$?
-  fi
-  if [ "$rc" -eq "$expected" ]; then
-    passed=$((passed + 1))
-  else
-    echo "FAIL: $label (expected exit $expected, got $rc)" >&2
-    failed=$((failed + 1))
-  fi
+	local expected="$1" label="$2" hook="$3" payload="$4" env_dir="${5:-}"
+	local rc=0
+	if [ -n "$env_dir" ]; then
+		CLAUDE_PROJECT_DIR="$env_dir" bash "$hook" <<<"$payload" >/dev/null 2>&1 || rc=$?
+	else
+		bash "$hook" <<<"$payload" >/dev/null 2>&1 || rc=$?
+	fi
+	if [ "$rc" -eq "$expected" ]; then
+		passed=$((passed + 1))
+	else
+		echo "FAIL: $label (expected exit $expected, got $rc)" >&2
+		failed=$((failed + 1))
+	fi
 }
 
 json_cmd() {
-  jq -cn --arg c "$1" '{tool_input: {command: $c}}'
+	jq -cn --arg c "$1" '{tool_input: {command: $c}}'
 }
 
 json_path() {
-  jq -cn --arg p "$1" '{tool_input: {file_path: $p}}'
+	jq -cn --arg p "$1" '{tool_input: {file_path: $p}}'
 }
 
 # --- pre-bash-guard.sh ---
@@ -115,6 +115,18 @@ printf '<?php\nfunction ok_fn(): int { return 1; }\n' >"$TMP_REPO/valid.php"
 assert_exit 0 "post-format: valid php exits 0" "$POST_FORMAT" "{\"tool_input\":{\"file_path\":\"$TMP_REPO/valid.php\"}}" "$TMP_REPO"
 printf '<?php\nfunction broken_fn( {\n' >"$TMP_REPO/broken.php"
 assert_exit 0 "post-format: broken php exits 0 without crashing" "$POST_FORMAT" "{\"tool_input\":{\"file_path\":\"$TMP_REPO/broken.php\"}}" "$TMP_REPO"
+
+# PostToolUse Go formatting smoke test (gracefully skips when gofmt is unavailable)
+printf 'package main\nfunc  main( ){}\n' >"$TMP_REPO/main.go"
+assert_exit 0 "post-format: go file exits 0" "$POST_FORMAT" "{\"tool_input\":{\"file_path\":\"$TMP_REPO/main.go\"}}" "$TMP_REPO"
+if command -v gofmt >/dev/null 2>&1; then
+	if ! unformatted="$(gofmt -l "$TMP_REPO/main.go")" || [ -n "$unformatted" ]; then
+		echo "FAIL: post-format: gofmt did not format main.go" >&2
+		failed=$((failed + 1))
+	else
+		passed=$((passed + 1))
+	fi
+fi
 
 echo "claude-hooks.test.sh: passed=$passed failed=$failed"
 [ "$failed" -eq 0 ]
