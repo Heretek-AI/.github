@@ -26,7 +26,7 @@ on:
   workflow_call:
     inputs:
       stack:
-        description: Stack to cover (auto, python, js-ts, rust, all).
+        description: Stack to cover (auto, python, js-ts, rust, go, all).
         type: string
         default: auto
       target:
@@ -70,6 +70,7 @@ jobs:
       run_python: ${{ steps.detect.outputs.run_python }}
       run_jsts: ${{ steps.detect.outputs.run_jsts }}
       run_rust: ${{ steps.detect.outputs.run_rust }}
+      run_go: ${{ steps.detect.outputs.run_go }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,22 +85,26 @@ jobs:
           run_python=false
           run_jsts=false
           run_rust=false
+          run_go=false
           case "$STACK_INPUT" in
             python) run_python=true ;;
             js-ts) run_jsts=true ;;
             rust) run_rust=true ;;
+            go) run_go=true ;;
             all)
               run_python=true
               run_jsts=true
               run_rust=true
+              run_go=true
               ;;
             auto)
               [ -f pyproject.toml ] && run_python=true
               [ -f package.json ] && run_jsts=true
               [ -f Cargo.toml ] && run_rust=true
+              [ -f go.mod ] && run_go=true
               ;;
             *)
-              echo "::error::Unsupported stack '$STACK_INPUT' (expected auto, python, js-ts, rust, or all)."
+              echo "::error::Unsupported stack '$STACK_INPUT' (expected auto, python, js-ts, rust, go, or all)."
               exit 1
               ;;
           esac
@@ -107,6 +112,7 @@ jobs:
             echo "run_python=$run_python"
             echo "run_jsts=$run_jsts"
             echo "run_rust=$run_rust"
+            echo "run_go=$run_go"
           } >>"$GITHUB_OUTPUT"
 
   python-coverage:
@@ -328,6 +334,154 @@ jobs:
           oidc: true
           token: ${{ secrets.QLTY_COVERAGE_TOKEN }}
           files: coverage/lcov.info,lcov.info,coverage.xml
+          skip-missing-files: true
+          skip-errors: ${{ !inputs.blocking }}
+
+  go-coverage:
+    name: Go coverage (go test -coverprofile)
+    needs: detect
+    if: needs.detect.outputs.run_go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden runner (audit mode)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.target == '.' && 'go.mod' || format('{0}/go.mod', inputs.target) }}
+          cache: false
+
+      - name: Run go test with coverage
+        id: coverage
+        continue-on-error: ${{ !inputs.blocking }}
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          cd "$SCAN_TARGET"
+          go test -coverprofile=coverage.out ./... || exit $?
+
+      - name: Emit advisory warning on coverage failure
+        if: steps.coverage.outcome == 'failure' && !inputs.blocking
+        run: |
+          echo "::warning::Go coverage generation reported findings or missing tests (advisory mode)."
+
+      - name: Convert Go coverage to LCOV
+        if: always()
+        continue-on-error: true
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$SCAN_TARGET/coverage.out" ]; then
+            echo "WARN: $SCAN_TARGET/coverage.out not found; skipping LCOV conversion."
+            exit 0
+          fi
+          python3 - "$SCAN_TARGET/coverage.out" lcov.info "$SCAN_TARGET" <<'PY'
+          import os
+          import re
+          import sys
+          from collections import defaultdict
+
+          cover_path, out_path, target = sys.argv[1], sys.argv[2], sys.argv[3]
+          module = ""
+          gomod = os.path.join(target, "go.mod")
+          if os.path.isfile(gomod):
+              with open(gomod, encoding="utf-8") as fh:
+                  for line in fh:
+                      m = re.match(r"\s*module\s+(\S+)", line)
+                      if m:
+                          module = m.group(1).strip('"')
+                          break
+          prefix = module + "/" if module else ""
+          files = defaultdict(dict)
+          with open(cover_path, encoding="utf-8") as fh:
+              for raw in fh:
+                  line = raw.strip()
+                  if not line or line.startswith("mode:"):
+                      continue
+                  loc, _stmts, count = line.rsplit(" ", 2)
+                  path, span = loc.split(":", 1)
+                  if prefix and path.startswith(prefix):
+                      path = path[len(prefix):]
+                  start, end = span.split(",", 1)
+                  start_line = int(start.split(".", 1)[0])
+                  end_line = int(end.split(".", 1)[0])
+                  hits = int(count)
+                  for ln in range(start_line, end_line + 1):
+                      files[path][ln] = max(files[path].get(ln, 0), hits)
+          with open(out_path, "w", encoding="utf-8") as out:
+              for path in sorted(files):
+                  out.write(f"SF:{path}\n")
+                  covered = 0
+                  for ln in sorted(files[path]):
+                      hits = files[path][ln]
+                      if hits > 0:
+                          covered += 1
+                      out.write(f"DA:{ln},{hits}\n")
+                  out.write(f"LH:{covered}\n")
+                  out.write(f"LF:{len(files[path])}\n")
+                  out.write("end_of_record\n")
+          PY
+
+      - name: Normalize coverage paths to workspace root
+        if: always()
+        continue-on-error: true
+        env:
+          SCAN_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [ "$SCAN_TARGET" != "." ]; then
+            for f in coverage.out lcov.info; do
+              if [ -f "$SCAN_TARGET/$f" ] && [ ! -f "$f" ]; then
+                mkdir -p "$(dirname "$f")"
+                cp "$SCAN_TARGET/$f" "$f"
+              fi
+            done
+          fi
+
+      - name: Upload coverage artifacts
+        if: always() && inputs.upload_artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-go
+          path: |
+            coverage.out
+            lcov.info
+          if-no-files-found: ignore
+
+      - name: Upload to Codecov
+        if: always() && inputs.upload_codecov && steps.coverage.outcome != 'skipped'
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          use_oidc: true
+          files: coverage.out,lcov.info
+          flags: go
+          fail_ci_if_error: ${{ inputs.blocking }}
+          verbose: false
+
+      - name: Upload to Qlty Cloud
+        if: always() && inputs.upload_qlty && steps.coverage.outcome != 'skipped'
+        continue-on-error: ${{ !inputs.blocking }}
+        uses: qltysh/qlty-action/coverage@56bee2d751c94b7bd8de22f64c9b5f398048e13f # v2
+        with:
+          oidc: true
+          token: ${{ secrets.QLTY_COVERAGE_TOKEN }}
+          files: lcov.info
           skip-missing-files: true
           skip-errors: ${{ !inputs.blocking }}
 

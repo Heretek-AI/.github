@@ -106,6 +106,18 @@
       "sync_claude_hooks": true,
       "sync_rumdl_config": true,
       "sync_typos_config": true
+    },
+    "go-react": {
+      "description": "Go services with a React/TypeScript frontend: gofmt, go vet, golangci-lint, Biome/ESLint/tsc, go test, govulncheck, and Fallow dead-code gates",
+      "lefthook_template": "templates/lefthook/go-react.yml",
+      "sync_skills": true,
+      "sync_actionlint_config": true,
+      "sync_editorconfig": true,
+      "sync_biome_config": true,
+      "claude_settings_template": "templates/claude/settings/go-react.json",
+      "sync_claude_hooks": true,
+      "sync_rumdl_config": true,
+      "sync_typos_config": true
     }
   },
   "repositories": [
@@ -272,6 +284,28 @@
       "self_hosted_runner": false,
       "license_default": "apache-2.0",
       "secret_exceptions": []
+    },
+    {
+      "name": "noosphere",
+      "tier": 1,
+      "profile": "go-react",
+      "actions_enabled": true,
+      "sync_workflows": true,
+      "protected_ruleset": true,
+      "self_hosted_runner": false,
+      "license_default": "mit",
+      "secret_exceptions": []
+    },
+    {
+      "name": "noosphere-site",
+      "tier": 1,
+      "profile": "bun-biome",
+      "actions_enabled": true,
+      "sync_workflows": true,
+      "protected_ruleset": true,
+      "self_hosted_runner": false,
+      "license_default": "mit",
+      "secret_exceptions": []
     }
   ],
   "forks": [
@@ -284,6 +318,11 @@
       "name": "openrig",
       "kind": "active-fork",
       "actions_enabled": true
+    },
+    {
+      "name": "fleet-upstream",
+      "kind": "active-fork",
+      "actions_enabled": false
     }
   ],
   "archive_candidates": [],
