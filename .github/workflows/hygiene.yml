@@ -26,7 +26,7 @@ on:
           docs/evidence
           .omo
       audit_workflows:
-        description: Run zizmor against .github/workflows/ in a companion job.
+        description: Run actionlint and zizmor against .github/workflows/ in a companion job.
         type: boolean
         default: false
       check_typos:
@@ -85,6 +85,29 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Check workflow syntax with actionlint
+        # A workflow GitHub cannot read never runs, so nothing else reports it.
+        # Syntax only: shellcheck and pyflakes findings inside `run:` blocks are
+        # style advice and must not fail the fleet gate.
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          set -euo pipefail
+          if [ ! -d .github/workflows ]; then
+            echo "No workflows to check."
+            exit 0
+          fi
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp_dir/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${tmp_dir}/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp_dir/actionlint.tar.gz" -C "$tmp_dir" actionlint
+          # actionlint does not know `uses: $/...` yet, GitHub's way to name a
+          # workflow in the same repository.
+          "$tmp_dir/actionlint" -color -shellcheck= -pyflakes= -ignore 'reusable workflow call "\$/'
 
       - name: Audit workflows with zizmor
         # Block only high-severity findings. Medium/low findings still matter;

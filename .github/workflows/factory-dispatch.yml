@@ -36,8 +36,6 @@ jobs:
     permissions:
       issues: read
       contents: read
-      # members: read enables the GET /collaborators/{actor}/permission lookup below.
-      members: read
     concurrency:
       group: factory-guard-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
