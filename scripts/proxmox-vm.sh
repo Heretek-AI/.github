@@ -23,7 +23,7 @@ KEYRING_URL="https://enterprise.proxmox.com/debian/proxmox-archive-keyring-$SUIT
 KEYRING_SHA256=136673be77aba35dcce385b28737689ad64fd785a797e57897589aed08db6e45
 
 guest() {
-  ssh -i "$STATE/key" -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=5 \
+  ssh -i "$STATE/key" -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 \
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
     root@127.0.0.1 "$@"
 }
@@ -44,7 +44,7 @@ wait_for() { # seconds command...
   until "$@" >/dev/null 2>&1; do
     if ((SECONDS > deadline)); then
       echo "gave up waiting for: $*" >&2
-      tail -n 40 "$STATE/console.log" >&2 || true
+      tail -n 150 "$STATE/console.log" >&2 || true
       return 1
     fi
     sleep 2
@@ -85,7 +85,6 @@ EOF
   guest KEYRING_URL="$KEYRING_URL" KEYRING_SHA256="$KEYRING_SHA256" SUITE="$SUITE" bash -s <<'EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-nic="$(ip -o route get 10.0.2.2 | sed -n 's/.* dev \([^ ]*\).*/\1/p')"
 printf '127.0.0.1 localhost\n10.0.2.15 pve.test pve\n' >/etc/hosts
 hostnamectl set-hostname pve
 
@@ -101,6 +100,7 @@ Signed-By: $keyring
 EOR
 # Without this grub-pc does not know which disk to write to, and fails to install.
 echo "grub-pc grub-pc/install_devices multiselect /dev/vda" | debconf-set-selections
+echo "linux-base linux-base/removing-running-kernel boolean false" | debconf-set-selections
 apt-get update -q
 apt-get full-upgrade -yq
 apt-get install -yq proxmox-default-kernel
@@ -109,10 +109,10 @@ apt-get install -yq proxmox-ve postfix open-iscsi chrony
 rm -f /etc/apt/sources.list.d/pve-enterprise.* /etc/apt/sources.list.d/ceph.*
 apt-get purge -yq os-prober 'linux-image-*-cloud-amd64' linux-image-cloud-amd64 || true
 apt-get clean
-update-grub
 
 # The same network a home Proxmox has: one bridge with the network card in it.
 touch /etc/cloud/cloud-init.disabled
+printf '[Match]\nMACAddress=52:54:00:00:00:01\nType=ether\n\n[Link]\nName=nic0\n' >/etc/systemd/network/10-nic0.link
 rm -rf /etc/netplan /run/systemd/network
 systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service || true
 systemctl disable systemd-resolved.service || true
@@ -122,17 +122,22 @@ cat >/etc/network/interfaces <<EOR
 auto lo
 iface lo inet loopback
 
-iface $nic inet manual
+iface nic0 inet manual
 
 auto vmbr0
 iface vmbr0 inet static
 	address 10.0.2.15/24
 	gateway 10.0.2.2
-	bridge-ports $nic
+	bridge-ports nic0
 	bridge-stp off
 	bridge-fd 0
 EOR
 systemctl enable networking.service
+# The boot log goes to the console, so a start that fails can be explained.
+echo 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX console=ttyS0 systemd.journald.forward_to_console=1"' \
+  >/etc/default/grub.d/99-proxmox-vm.cfg
+update-initramfs -u
+update-grub
 fstrim -a || true
 sync
 EOF
@@ -157,7 +162,7 @@ start() {
   stop
   qemu-img create -q -f qcow2 -b "$STATE/pve.qcow2" -F qcow2 "$STATE/run.qcow2"
   boot "$STATE/run.qcow2"
-  wait_for 180 guest pvesh get /nodes/pve/status
+  wait_for 180 guest timeout 20 pvesh get /nodes/pve/status
   guest pveversion
 }
 
