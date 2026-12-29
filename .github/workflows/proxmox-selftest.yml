@@ -4,7 +4,7 @@ name: Proxmox selftest
 
 on:
   push:
-    branches: [main, claude/project-thread-vhx3jd]
+    branches: [main]
     paths: &paths
       - ".github/actions/proxmox-vm/**"
       - ".github/workflows/proxmox-*.yml"
