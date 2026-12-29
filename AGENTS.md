@@ -23,6 +23,7 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 | Org security, Actions allowlist, OIDC, code-security & scoping baseline | `scripts/harden-org.sh` | `bash scripts/harden-org.sh [--dry-run]` |
 | Org custom properties | `scripts/sync-custom-properties.sh` | `bash scripts/sync-custom-properties.sh [--dry-run]` |
 | Per-repo security & hygiene settings | `scripts/sync-repo-settings.sh` | `bash scripts/sync-repo-settings.sh [--dry-run]` |
+| Hourly change alerts for the organization | `scripts/github_watch.py`, `docs/github-watch.md` | `python3 -m unittest discover -s scripts/test -p 'test_*.py'` (runs outside GitHub, on the monitoring host) |
 | Proxmox self-hosted runner | `docs/self-hosted-runner-proxmox.md` | Optional caller: `.github/workflows/resolve-runner.yml` |
 
 ## Commands & Gotchas

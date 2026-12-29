@@ -95,6 +95,9 @@ jobs:
       - name: Python syntax check
         run: python3 -m py_compile scripts/*.py
 
+      - name: Python unit tests
+        run: python3 -m unittest discover -s scripts/test -p 'test_*.py'
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
