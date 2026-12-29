@@ -1,0 +1,30 @@
+# OPT-IN caller template -- scripts/sync-fleet.sh does NOT copy this file.
+# Install by copying to .github/workflows/factory.yml in an opted-in repo,
+# after the heretek-factory GitHub App installation is scoped to that repo and
+# FACTORY_APP_ID/FACTORY_APP_PRIVATE_KEY org secrets are selected for it.
+# Stage 2.4a pilot: use the stateless wrapper in Heretek-AI/factory-control
+# (factory-run.yml + scripts/factory_wrapper.py) on the evileye-pve runner.
+# Do not auto-merge factory PRs.
+
+name: Factory
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Factory dispatch
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'agent:ready') ||
+      (github.event.action == 'created' && startsWith(github.event.comment.body, '/factory repair'))
+    permissions:
+      issues: read
+      contents: read
+    uses: Heretek-AI/.github/.github/workflows/factory-dispatch.yml@83f75528324b9c988378d25922afa820fc39d957
+    with:
+      action: ${{ github.event.action == 'created' && 'repair' || 'run' }}

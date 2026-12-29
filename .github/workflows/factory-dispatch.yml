@@ -1,0 +1,61 @@
+# Reusable guard for opt-in factory caller workflows. Stage 2.4a pilot prep.
+# Triggered repos install templates/workflows/factory.yml, which calls this
+# workflow. The dispatch step fail-closes if org App install scope is missing
+# (FACTORY_APP_ID/FACTORY_APP_PRIVATE_KEY must be selected org secrets that
+# include factory-control and the target repo; see pilot report).
+name: Factory Dispatch (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      action:
+        type: string
+        default: run
+        required: false
+      authorized_actor:
+        type: string
+        default: '172061051'
+        required: false
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Authorize and dispatch factory run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: read
+      contents: read
+    concurrency:
+      group: factory-guard-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Authorize actor and dispatch
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        with:
+          script: |
+            const fail = (msg) => { core.setFailed(msg); };
+            if (!process.env.FACTORY_APP_ID || !process.env.FACTORY_APP_PRIVATE_KEY) {
+              fail('Factory App credentials are not available to this job (selected org secrets required).');
+              return;
+            }
+            const event = context.payload;
+            const action = '${{ inputs.action }}';
+            const actorId = String(event.sender?.id || '');
+            const allowedId = '${{ inputs.authorized_actor }}';
+            const assoc = (event.issue?.author_association || '').toUpperCase();
+            const isAuthorizedId = actorId === allowedId;
+            const isMemberAssoc = ['OWNER','MEMBER','COLLABORATOR'].includes(assoc);
+            let authorized = false;
+            if (event.issue) {
+              if (action === 'repair') authorized = isMemberAssoc;
+              else authorized = isAuthorizedId || isMemberAssoc;
+            }
+            if (!authorized) {
+              core.warning(`Unauthorized factory trigger by actor ${actorId} (${assoc}); no dispatch.`);
+              return;
+            }
+            // Dispatch is performed by a follow-up pending App-scope input (see template TODO);
+            // the guard passes actor authorization and exports target info for the caller job.
+            core.info(`factory trigger authorized repo=${context.repo.owner}/${context.repo.repo} issue=${event.issue?.number} action=${action}`);
