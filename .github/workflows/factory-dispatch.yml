@@ -1,0 +1,132 @@
+# Reusable guard + dispatcher for opt-in factory caller workflows (Stage 2.4a).
+# Triggered repos install templates/workflows/factory.yml, which calls this
+# workflow with secrets: inherit. Authorizes the actor, resolves the target
+# repo default-branch base_sha, mints a short-lived GitHub App token scoped to
+# Heretek-AI/factory-control, and sends the real repository_dispatch event
+# "factory-issue". Fails closed when credentials are missing or the actor is
+# unauthorized; never dispatches without both.
+name: Factory Dispatch (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      action:
+        type: string
+        default: run
+        required: false
+      authorized_actor:
+        type: string
+        default: '172061051'
+        required: false
+    secrets:
+      FACTORY_APP_ID:
+        description: Heretek-AI heretek-factory GitHub App ID
+        required: true
+      FACTORY_APP_PRIVATE_KEY:
+        description: heretek-factory GitHub App private key (PEM)
+        required: true
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Authorize and dispatch factory run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: read
+      contents: read
+    concurrency:
+      group: factory-guard-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Authorize actor and resolve base SHA
+        id: authorize
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        env:
+          FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
+          FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          TARGET_ACTION: ${{ inputs.action }}
+          AUTHORIZED_ACTOR: ${{ inputs.authorized_actor }}
+        with:
+          script: |
+            const fail = (msg) => { core.setFailed(msg); };
+            if (!process.env.FACTORY_APP_ID || !process.env.FACTORY_APP_PRIVATE_KEY) {
+              fail('Factory App credentials are not available to this job (selected org secrets required).');
+              return;
+            }
+            const event = context.payload;
+            const action = process.env.TARGET_ACTION || 'run';
+            const actorId = String(event.sender?.id || '');
+            const allowedId = String(process.env.AUTHORIZED_ACTOR || '172061051');
+            const assoc = String(event.comment?.author_association || event.issue?.author_association || '').toUpperCase();
+            const isAuthorizedId = actorId === allowedId;
+            const isMemberAssoc = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc);
+            const issueNumber = event.issue?.number;
+            let authorized = false;
+            if (issueNumber) {
+              if (action === 'repair') authorized = isMemberAssoc;
+              else authorized = isAuthorizedId || isMemberAssoc;
+            }
+            if (!authorized) {
+              fail(`Unauthorized factory trigger by actor ${actorId} (${assoc || 'unknown association'}); refusing to dispatch.`);
+              return;
+            }
+            if (!['run', 'repair'].includes(action)) {
+              fail(`Unsupported factory action: ${action}`);
+              return;
+            }
+            const defaultBranch = event.repository?.default_branch || 'main';
+            const commit = await github.rest.repos.getCommit({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: defaultBranch,
+            });
+            if (!commit?.data?.sha) {
+              fail(`Could not resolve ${context.repo.owner}/${context.repo.repo}@${defaultBranch}`);
+              return;
+            }
+            core.setOutput('repo', `${context.repo.owner}/${context.repo.repo}`);
+            core.setOutput('issue', String(issueNumber));
+            core.setOutput('action', action);
+            core.setOutput('base_sha', commit.data.sha);
+            core.setOutput('actor', actorId);
+            core.info(`authorized repo=${context.repo.owner}/${context.repo.repo} issue=${issueNumber} action=${action} base_sha=${commit.data.sha}`);
+      - name: Mint factory-control dispatch token
+        id: factory_token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          owner: Heretek-AI
+          repositories: factory-control
+          permission-contents: write
+      - name: Dispatch factory run
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        env:
+          DISPATCH_REPO: ${{ steps.authorize.outputs.repo }}
+          DISPATCH_ISSUE: ${{ steps.authorize.outputs.issue }}
+          DISPATCH_ACTION: ${{ steps.authorize.outputs.action }}
+          DISPATCH_BASE_SHA: ${{ steps.authorize.outputs.base_sha }}
+          DISPATCH_ACTOR: ${{ steps.authorize.outputs.actor }}
+        with:
+          github-token: ${{ steps.factory_token.outputs.token }}
+          script: |
+            const payload = {
+              repo: process.env.DISPATCH_REPO,
+              issue: Number(process.env.DISPATCH_ISSUE),
+              action: process.env.DISPATCH_ACTION,
+              base_sha: process.env.DISPATCH_BASE_SHA,
+              actor: process.env.DISPATCH_ACTOR,
+            };
+            if (!payload.repo || !Number.isInteger(payload.issue) || payload.issue <= 0 || !payload.action || !payload.base_sha || !payload.actor) {
+              core.setFailed(`Incomplete factory dispatch payload: ${JSON.stringify(payload)}`);
+              return;
+            }
+            const response = await github.request('POST /repos/{owner}/{repo}/dispatches', {
+              owner: 'Heretek-AI',
+              repo: 'factory-control',
+              event_type: 'factory-issue',
+              client_payload: payload,
+            });
+            core.info(`dispatched factory-issue repo=${payload.repo} issue=${payload.issue} action=${payload.action} status=${response.status}`);

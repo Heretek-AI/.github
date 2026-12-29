@@ -123,5 +123,30 @@
     "name": "area/build",
     "color": "cbd2d9",
     "description": "Build system, packaging and release artifacts"
+  },
+  {
+    "name": "agent:ready",
+    "color": "0e8a16",
+    "description": "Approved by an authorized maintainer for one automated factory run"
+  },
+  {
+    "name": "agent:working",
+    "color": "fbca04",
+    "description": "Factory run claimed; sandbox active"
+  },
+  {
+    "name": "agent:review",
+    "color": "1d76db",
+    "description": "Factory opened a PR awaiting review"
+  },
+  {
+    "name": "agent:blocked",
+    "color": "d93f0b",
+    "description": "Factory needs a human decision, missing secret or hardware"
+  },
+  {
+    "name": "agent:failed",
+    "color": "b60205",
+    "description": "Factory run failed; logs linked from the issue"
   }
 ]
