@@ -64,8 +64,8 @@ stop() {
 
 build() {
   mkdir -p "$STATE"
-  curl -fsSL --retry 3 -o "$STATE/$IMAGE_NAME" "$IMAGE_URL/$IMAGE_NAME"
-  curl -fsSL --retry 3 "$IMAGE_URL/SHA512SUMS" | grep " $IMAGE_NAME\$" | (cd "$STATE" && sha512sum -c -)
+  curl -fsSL --proto '=https' --retry 3 -o "$STATE/$IMAGE_NAME" "$IMAGE_URL/$IMAGE_NAME"
+  curl -fsSL --proto '=https' --retry 3 "$IMAGE_URL/SHA512SUMS" | grep " $IMAGE_NAME\$" | (cd "$STATE" && sha512sum -c -)
   mv "$STATE/$IMAGE_NAME" "$STATE/build.qcow2"
   qemu-img resize "$STATE/build.qcow2" 32G
   rm -f "$STATE/key" "$STATE/key.pub"
@@ -91,7 +91,7 @@ printf '127.0.0.1 localhost\n10.0.2.15 pve.test pve\n' >/etc/hosts
 hostnamectl set-hostname pve
 
 keyring=/usr/share/keyrings/proxmox-archive-keyring.gpg
-curl -fsSL --retry 3 -o "$keyring" "$KEYRING_URL"
+curl -fsSL --proto '=https' --retry 3 -o "$keyring" "$KEYRING_URL"
 echo "$KEYRING_SHA256  $keyring" | sha256sum -c -
 cat >/etc/apt/sources.list.d/proxmox.sources <<EOR
 Types: deb
