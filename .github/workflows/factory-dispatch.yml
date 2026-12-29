@@ -59,13 +59,20 @@ jobs:
             const action = process.env.TARGET_ACTION || 'run';
             const actorId = String(event.sender?.id || '');
             const allowedId = String(process.env.AUTHORIZED_ACTOR || '172061051');
-            const assoc = String(event.comment?.author_association || event.issue?.author_association || '').toUpperCase();
+            // Association is actor-scoped: the comment author for repair commands,
+            // and the labeler/sender for labeled events (never the issue author,
+            // which would reject outsider-authored issues a maintainer triggers).
+            const assoc = String(
+              action === 'repair'
+                ? (event.comment?.author_association || '')
+                : (event.labeler?.association || event.sender?.association || '')
+            ).toUpperCase();
             const isAuthorizedId = actorId === allowedId;
             const isMemberAssoc = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc);
             const issueNumber = event.issue?.number;
             let authorized = false;
             if (issueNumber) {
-              if (action === 'repair') authorized = isMemberAssoc;
+              if (action === 'repair') authorized = isAuthorizedId || isMemberAssoc;
               else authorized = isAuthorizedId || isMemberAssoc;
             }
             if (!authorized) {
