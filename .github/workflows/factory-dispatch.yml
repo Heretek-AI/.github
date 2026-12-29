@@ -36,6 +36,8 @@ jobs:
     permissions:
       issues: read
       contents: read
+      # members: read enables the GET /collaborators/{actor}/permission lookup below.
+      members: read
     concurrency:
       group: factory-guard-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
@@ -58,25 +60,50 @@ jobs:
             const event = context.payload;
             const action = process.env.TARGET_ACTION || 'run';
             const actorId = String(event.sender?.id || '');
+            const actorLogin = String(event.sender?.login || '');
             const allowedId = String(process.env.AUTHORIZED_ACTOR || '172061051');
-            // Association is actor-scoped: the comment author for repair commands,
-            // and the labeler/sender for labeled events (never the issue author,
-            // which would reject outsider-authored issues a maintainer triggers).
+            // Association is actor-scoped: the comment author for repair commands.
+            // A native issues.labeled payload carries no association for the labeler,
+            // so for run events resolve the sender's repository permission via the
+            // API (admin/maintain/write). Never use the issue-author association:
+            // it would reject outsider-authored issues a maintainer triggered.
             const assoc = String(
               action === 'repair'
                 ? (event.comment?.author_association || '')
-                : (event.labeler?.association || event.sender?.association || '')
+                : ''
             ).toUpperCase();
             const isAuthorizedId = actorId === allowedId;
             const isMemberAssoc = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc);
             const issueNumber = event.issue?.number;
+            let trustedPermission = false;
+            let permission = 'unknown';
+            if (action !== 'repair' && actorLogin && !isAuthorizedId) {
+              try {
+                const perm = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  username: actorLogin,
+                });
+                permission = String(perm?.data?.permission || 'none');
+                trustedPermission = ['admin', 'maintain', 'write'].includes(permission);
+              } catch (err) {
+                if (err && err.status === 404) {
+                  permission = 'none';
+                } else {
+                  throw err;
+                }
+              }
+            }
             let authorized = false;
             if (issueNumber) {
               if (action === 'repair') authorized = isAuthorizedId || isMemberAssoc;
-              else authorized = isAuthorizedId || isMemberAssoc;
+              else authorized = isAuthorizedId || trustedPermission;
             }
             if (!authorized) {
-              fail(`Unauthorized factory trigger by actor ${actorId} (${assoc || 'unknown association'}); refusing to dispatch.`);
+              const detail = action === 'repair'
+                ? (assoc || 'unknown association')
+                : `permission ${permission}`;
+              fail(`Unauthorized factory trigger by actor ${actorId} (${detail}); refusing to dispatch.`);
               return;
             }
             if (!['run', 'repair'].includes(action)) {
