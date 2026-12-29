@@ -60,4 +60,4 @@ jobs:
 
       - name: Console
         if: failure()
-        run: tail -n 100 ~/.cache/proxmox-vm/console.log
+        run: grep -v audit ~/.cache/proxmox-vm/console.log | tail -n 700

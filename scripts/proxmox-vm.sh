@@ -118,6 +118,8 @@ systemctl disable systemd-networkd.service systemd-networkd.socket systemd-netwo
 systemctl disable systemd-resolved.service || true
 rm -f /etc/resolv.conf
 echo 'nameserver 10.0.2.3' >/etc/resolv.conf
+# Proxmox puts this file in place of ours at the next boot.
+rm -f /etc/network/interfaces.new
 cat >/etc/network/interfaces <<EOR
 auto lo
 iface lo inet loopback
