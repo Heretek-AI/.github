@@ -1,0 +1,34 @@
+# Opt-in caller for the shared required checks. Copy it to
+# .github/workflows/ci.yml, replace the all-zero pin, and add the repository's
+# own tests. Full guide: docs/required-checks.md in Heretek-AI/.github.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  shared:
+    name: Shared checks
+    uses: Heretek-AI/.github/.github/workflows/checks.yml@0000000000000000000000000000000000000000 # main
+
+  # Add the repository's own jobs here, and name each one under `needs` below.
+
+  required:
+    name: Required
+    # Runs even when a job above failed: GitHub counts a skipped check as passed.
+    if: always()
+    needs: [shared]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job above must have succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.value.result)\t\(.key)"'
+          echo "$NEEDS" | jq -e 'length > 0 and all(.[]; .result == "success")' > /dev/null

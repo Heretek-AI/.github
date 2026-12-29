@@ -1,0 +1,87 @@
+name: Shared checks
+
+# Every check that all Heretek-AI repositories must pass, in one reusable
+# workflow. All of it blocks. Advisory scans (code quality, dead code, AI
+# review) stay in their own workflows.
+#
+#   hygiene       no machine-local paths; workflows are valid and secure
+#   secrets       no leaked credentials in the git history
+#   dependencies  no known serious vulnerabilities (CVSS 7.0 or higher)
+#
+# Call it from the repository's own CI workflow, next to the repository's own
+# tests, and make one job named "Required" depend on both. The branch ruleset
+# then needs only "Required", whatever jobs are added or renamed later. See
+# templates/workflows/checks.yml and docs/required-checks.md.
+
+on:
+  workflow_call:
+    inputs:
+      exclude:
+        description: Newline-separated paths left out of the machine-local path scan.
+        type: string
+        default: |
+          docs/reports
+          docs/evidence
+          .omo
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    uses: $/.github/workflows/hygiene.yml
+    with:
+      audit_workflows: true
+      exclude: ${{ inputs.exclude }}
+
+  secrets:
+    uses: $/.github/workflows/secrets.yml
+    with:
+      blocking: true
+
+  dependencies:
+    name: No serious known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Scan dependencies with OSV-Scanner
+        env:
+          OSV_VERSION: "2.7.1"
+          OSV_SHA256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
+          # CVSS 7.0 is where "high" starts.
+          MIN_SEVERITY: "7.0"
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp_dir/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SHA256}  ${tmp_dir}/osv-scanner" | sha256sum -c -
+          chmod +x "$tmp_dir/osv-scanner"
+
+          # Exit 0: nothing found. Exit 1: vulnerabilities found, judged below.
+          # Anything else is a scan that did not finish, which must not pass.
+          status=0
+          "$tmp_dir/osv-scanner" scan source --recursive --allow-no-lockfiles \
+            --format json --output-file "$tmp_dir/results.json" . || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::error::OSV-Scanner did not finish (exit $status)."
+            exit "$status"
+          fi
+
+          jq -r --argjson min "$MIN_SEVERITY" '
+            .results[]? | .source.path as $file | .packages[]? | .package as $package
+            | .groups[]? | select((.max_severity | tonumber? // 0) >= $min)
+            | "\($package.name) \($package.version) (\($package.ecosystem)): \(.ids[0]), severity \(.max_severity), in \($file | ltrimstr(env.GITHUB_WORKSPACE + "/"))"
+          ' "$tmp_dir/results.json" | sort -u > "$tmp_dir/serious.txt"
+          if [ -s "$tmp_dir/serious.txt" ]; then
+            sed 's/^/::error::/' "$tmp_dir/serious.txt"
+            echo "Update these packages. If one cannot affect this repository, say why in osv-scanner.toml:"
+            echo "https://google.github.io/osv-scanner/configuration/"
+            exit 1
+          fi
+          echo "No known vulnerabilities with severity $MIN_SEVERITY or higher."

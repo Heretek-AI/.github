@@ -10,7 +10,8 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 | Organization labels | `labels.json` | `bash scripts/sync-labels.sh --update <owner/repo>` |
 | Org Actions allowlist | `org-actions-allowlist.json` (`schema_version: 1`) | `bash scripts/harden-org.sh [--dry-run]` (validated by `ci.yml` and `lefthook.yml`) |
 | Unified LLM provider profiles | `llm-profiles.json` | `bash scripts/set-llm-profile.sh <profile>` |
-| Reusable workflows | `.github/workflows/{hygiene,ocr-review,triage,resolve-runner,security-scan,sast-semgrep,code-quality,dead-code-and-deps,secfoo-audit}.yml` | `uvx "zizmor@1.33.1" --format=plain .` |
+| Reusable workflows | `.github/workflows/{checks,hygiene,secrets,ocr-review,triage,resolve-runner,security-scan,sast-semgrep,code-quality,dead-code-and-deps,secfoo-audit}.yml` | `uvx "zizmor@1.33.1" --format=plain .` |
+| Shared required checks | `.github/workflows/checks.yml`, `templates/workflows/checks.yml`, `docs/required-checks.md` | `uvx "zizmor@1.33.1" --format=plain .` (blocking; opt-in caller, one `Required` result per repository) |
 | Managed dead-code/quality callers (advisory) | `templates/workflows/{dead-code-and-deps,code-quality}.yml` via `scripts/sync-fleet.sh` | `bash scripts/sync-fleet.sh --dry-run --tier 1` |
 | Agent-assisted triage (workflow, scripts, label vocabulary) | `.github/workflows/triage.yml`, `templates/workflows/triage.yml`, `scripts/triage/`, `docs/triage.md`, `labels.json` (triage labels) | `jq empty labels.json && node --test "scripts/triage/test/*.test.js" && uvx "zizmor@1.33.1" --format=plain .` (manual caller install; not seeded by `scripts/sync-fleet.sh`) |
 | Shared Agent Skills | `skills/*/SKILL.md` | `bash scripts/validate-skills.sh` |
@@ -42,6 +43,7 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 | --- | --- |
 | No machine-local paths in tracked files | `lefthook.yml`, `.github/workflows/hygiene.yml`, `.claude/hooks/stop-verify-gate.sh` |
 | Zero high-severity `zizmor` findings across all workflows & Dependabot (medium/low reported locally) | `.github/workflows/hygiene.yml` (`audit_workflows: true`, `--min-severity high`) |
+| Workflow files that GitHub can read (actionlint, syntax only) | `.github/workflows/hygiene.yml` (`audit_workflows: true`) |
 | Valid `fleet-manifest.json` v2, `labels.json`, `llm-profiles.json`, `org-actions-allowlist.json`, `SKILL.md`, `templates/claude/settings/*.json`, and `scripts/*.sh` / `templates/claude/hooks/*.sh` | `.github/workflows/ci.yml` (`Labels and scripts`), `lefthook.yml` |
 | `allowed_actions=selected` matching `org-actions-allowlist.json` | `scripts/harden-org.sh`; drift in `scripts/audit_org.py` |
 | Tier 1 zero-bypass PR-only rulesets | `scripts/sync-rulesets.sh` (`bypass_actors: []`) |

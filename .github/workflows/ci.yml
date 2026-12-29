@@ -9,6 +9,12 @@ permissions:
   contents: read
 
 jobs:
+  shared:
+    name: Shared checks
+    uses: $/.github/workflows/checks.yml
+
+  # Same check as in `shared`, under the name this repository's ruleset asks
+  # for. Remove it once the ruleset asks for `Required` instead.
   hygiene:
     uses: $/.github/workflows/hygiene.yml
     with:
@@ -94,3 +100,18 @@ jobs:
 
       - name: Validate agent configs (agnix)
         run: uvx --no-build "agnix@0.65.1" --format github .
+
+  required:
+    name: Required
+    # Runs even when a job above failed: GitHub counts a skipped check as passed.
+    if: always()
+    needs: [shared, hygiene, lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job above must have succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.value.result)\t\(.key)"'
+          echo "$NEEDS" | jq -e 'length > 0 and all(.[]; .result == "success")' > /dev/null
