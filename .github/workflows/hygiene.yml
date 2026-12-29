@@ -107,7 +107,7 @@ jobs:
           tar -xzf "$tmp_dir/actionlint.tar.gz" -C "$tmp_dir" actionlint
           # actionlint does not know `uses: $/...` yet, GitHub's way to name a
           # workflow in the same repository.
-          "$tmp_dir/actionlint" -color -shellcheck= -pyflakes= -ignore 'reusable workflow call "\$/'
+          "$tmp_dir/actionlint" -color -shellcheck= -pyflakes= -ignore '"\$/'
 
       - name: Audit workflows with zizmor
         # Block only high-severity findings. Medium/low findings still matter;

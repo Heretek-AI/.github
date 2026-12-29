@@ -47,6 +47,7 @@ two managed ones;
 | Caller (`templates/workflows/`) | Reusable workflow | Needs | Notes |
 | --- | --- | --- | --- |
 | `checks.yml` | `.github/workflows/checks.yml` | None | Every check that must pass before a merge, plus one **Required** result for the ruleset. All blocking. Merge it into the repository's own `ci.yml`. Guide: [`docs/required-checks.md`](required-checks.md). |
+| `proxmox-test.yml` | `.github/workflows/proxmox-test.yml` | A test script in the repository | Runs the script on a clean, throwaway Proxmox VE on GitHub's own machines. Guide: [`docs/proxmox-test.md`](proxmox-test.md). |
 | `triage.yml` | `.github/workflows/triage.yml` | Labels from `labels.json` (`bash scripts/sync-labels.sh --update <repo>`); org `LLM_BASE_URL` / `LLM_MODEL` vars and `LLM_API_KEY` secret readable by the repo | Agent-assisted triage (issues, PRs, CI failures, `/triage`, daily sweep). Triggers include `pull_request_target` and `workflow_run`; the reusable workflow never checks out PR code. Full protocol in [`docs/triage.md`](triage.md). Pilot: `mo-vidia`. |
 | `secrets.yml` | `.github/workflows/secrets.yml` | None (uses `GITHUB_TOKEN` + SARIF) | Gitleaks + TruffleHog OSS secret scanning, advisory by default. Push, pull request, weekly schedule, workflow dispatch. |
 | `security-scan.yml` | `.github/workflows/security-scan.yml` | None (uses `GITHUB_TOKEN` + SARIF) | Deterministic Trivy filesystem scan (`vuln,misconfig,secret`) with SARIF upload to code scanning. |

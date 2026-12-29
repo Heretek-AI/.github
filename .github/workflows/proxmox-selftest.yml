@@ -1,0 +1,22 @@
+name: Proxmox selftest
+
+# Proves that the shared Proxmox test works, whenever it changes.
+
+on:
+  push:
+    branches: [main, claude/project-thread-vhx3jd]
+    paths: &paths
+      - ".github/actions/proxmox-vm/**"
+      - ".github/workflows/proxmox-*.yml"
+      - "scripts/test/proxmox-container.sh"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    uses: $/.github/workflows/proxmox-test.yml
+    with:
+      test: scripts/test/proxmox-container.sh
