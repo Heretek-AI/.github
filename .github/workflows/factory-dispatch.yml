@@ -62,30 +62,26 @@ jobs:
             const actorId = String(event.sender?.id || '');
             const actorLogin = String(event.sender?.login || '');
             const allowedId = String(process.env.AUTHORIZED_ACTOR || '172061051');
-            // Association is actor-scoped: the comment author for repair commands.
-            // A native issues.labeled payload carries no association for the labeler,
-            // so for run events resolve the sender's repository permission via the
-            // API (admin/maintain/write). Never use the issue-author association:
-            // it would reject outsider-authored issues a maintainer triggered.
-            const assoc = String(
-              action === 'repair'
-                ? (event.comment?.author_association || '')
-                : ''
-            ).toUpperCase();
             const isAuthorizedId = actorId === allowedId;
-            const isMemberAssoc = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc);
+            // Authorize the actor who actually triggered this event (labeler or
+            // commenter), not the issue author. Repository permission must be
+            // admin, maintain, or write; read-only collaborators are rejected.
             const issueNumber = event.issue?.number;
             let trustedPermission = false;
             let permission = 'unknown';
-            if (action !== 'repair' && actorLogin && !isAuthorizedId) {
+            let role = '';
+            if (actorLogin && !isAuthorizedId) {
               try {
                 const perm = await github.rest.repos.getCollaboratorPermissionLevel({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   username: actorLogin,
                 });
-                permission = String(perm?.data?.permission || 'none');
-                trustedPermission = ['admin', 'maintain', 'write'].includes(permission);
+                permission = String(perm?.data?.permission || 'none').toLowerCase();
+                role = String(perm?.data?.role_name || '').toLowerCase();
+                trustedPermission =
+                  ['admin', 'maintain', 'write'].includes(permission) ||
+                  ['admin', 'maintain', 'write'].includes(role);
               } catch (err) {
                 if (err && err.status === 404) {
                   permission = 'none';
@@ -95,15 +91,12 @@ jobs:
               }
             }
             let authorized = false;
-            if (issueNumber) {
-              if (action === 'repair') authorized = isAuthorizedId || isMemberAssoc;
-              else authorized = isAuthorizedId || trustedPermission;
+            if (issueNumber && actorLogin) {
+              authorized = isAuthorizedId || trustedPermission;
             }
             if (!authorized) {
-              const detail = action === 'repair'
-                ? (assoc || 'unknown association')
-                : `permission ${permission}`;
-              fail(`Unauthorized factory trigger by actor ${actorId} (${detail}); refusing to dispatch.`);
+              const detail = `permission ${permission}${role ? ` (${role})` : ''}`;
+              fail(`Unauthorized factory trigger by actor ${actorId} (${actorLogin || 'unknown'}, ${detail}); refusing to dispatch.`);
               return;
             }
             if (!['run', 'repair'].includes(action)) {
@@ -125,7 +118,8 @@ jobs:
             core.setOutput('action', action);
             core.setOutput('base_sha', commit.data.sha);
             core.setOutput('actor', actorId);
-            core.info(`authorized repo=${context.repo.owner}/${context.repo.repo} issue=${issueNumber} action=${action} base_sha=${commit.data.sha}`);
+            core.setOutput('actor_login', actorLogin);
+            core.info(`authorized repo=${context.repo.owner}/${context.repo.repo} issue=${issueNumber} action=${action} actor=${actorLogin} base_sha=${commit.data.sha}`);
       - name: Mint factory-control dispatch token
         id: factory_token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
@@ -143,6 +137,7 @@ jobs:
           DISPATCH_ACTION: ${{ steps.authorize.outputs.action }}
           DISPATCH_BASE_SHA: ${{ steps.authorize.outputs.base_sha }}
           DISPATCH_ACTOR: ${{ steps.authorize.outputs.actor }}
+          DISPATCH_ACTOR_LOGIN: ${{ steps.authorize.outputs.actor_login }}
         with:
           github-token: ${{ steps.factory_token.outputs.token }}
           script: |
@@ -152,8 +147,9 @@ jobs:
               action: process.env.DISPATCH_ACTION,
               base_sha: process.env.DISPATCH_BASE_SHA,
               actor: process.env.DISPATCH_ACTOR,
+              actor_login: process.env.DISPATCH_ACTOR_LOGIN,
             };
-            if (!payload.repo || !Number.isInteger(payload.issue) || payload.issue <= 0 || !payload.action || !payload.base_sha || !payload.actor) {
+            if (!payload.repo || !Number.isInteger(payload.issue) || payload.issue <= 0 || !payload.action || !payload.base_sha || !payload.actor || !payload.actor_login) {
               core.setFailed(`Incomplete factory dispatch payload: ${JSON.stringify(payload)}`);
               return;
             }
