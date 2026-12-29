@@ -11,7 +11,7 @@ name: Factory
 on:
   issues:
     types: [labeled]
-  issue_comment: # zizmor: ignore[dangerous-triggers] manual opt-in trigger; execution gated on MEMBER/OWNER/COLLABORATOR association plus an explicit /factory repair command prefix, least-privilege permissions, no PR-code execution.
+  issue_comment: # zizmor: ignore[dangerous-triggers] manual opt-in trigger; execution gated on admin/maintain/write repository permission via the caller guard plus an explicit /factory repair command prefix, least-privilege permissions, no PR-code execution.
     types: [created]
 
 permissions: {}
