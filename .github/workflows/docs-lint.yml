@@ -93,7 +93,7 @@ jobs:
       - name: Lint prose with vale
         id: vale
         continue-on-error: ${{ !inputs.blocking }}
-        uses: vale-cli/vale-action@518a9136acc6e6668ce7c00d367051e0941e87ff # v3
+        uses: vale-cli/vale-action@c8d0903ea2284a85b26b152d5527817dab41f796 # v3
         with:
           files: ${{ inputs.vale_files }}
           config: ${{ inputs.vale_config }}
