@@ -28,12 +28,14 @@ guest() {
     root@127.0.0.1 "$@"
 }
 
-boot() { # disk [extra qemu arguments]
-  local disk="$1"
-  shift
+# Proxmox itself always has 10.0.2.15. QEMU's DHCP server doesn't know that once
+# the address is fixed, so `start` has it give containers later ones.
+boot() { # disk first-dhcp-address [extra qemu arguments]
+  local disk="$1" dhcp="$2"
+  shift 2
   qemu-system-x86_64 -enable-kvm -cpu host -smp "$CPUS" -m "$MEMORY" \
     -drive "file=$disk,if=virtio,cache=unsafe,discard=unmap" \
-    -nic "user,model=virtio-net-pci,mac=52:54:00:00:00:01,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+    -nic "user,model=virtio-net-pci,mac=52:54:00:00:00:01,dhcpstart=$dhcp,hostfwd=tcp:127.0.0.1:$SSH_PORT-10.0.2.15:22" \
     -display none -serial "file:$STATE/console.log" \
     -pidfile "$STATE/qemu.pid" -daemonize "$@"
 }
@@ -78,7 +80,7 @@ disable_root: false
 ssh_authorized_keys: ["$(cat "$STATE/key.pub")"]
 EOF
   cloud-localds "$STATE/seed.img" "$STATE/user-data"
-  boot "$STATE/build.qcow2" -drive "file=$STATE/seed.img,if=virtio,format=raw"
+  boot "$STATE/build.qcow2" 10.0.2.15 -drive "file=$STATE/seed.img,if=virtio,format=raw"
   wait_for 180 guest true
   guest cloud-init status --wait || true
 
@@ -163,7 +165,7 @@ wait_off() {
 start() {
   stop
   qemu-img create -q -f qcow2 -b "$STATE/pve.qcow2" -F qcow2 "$STATE/run.qcow2"
-  boot "$STATE/run.qcow2"
+  boot "$STATE/run.qcow2" 10.0.2.30
   wait_for 180 guest timeout 20 pvesh get /nodes/pve/status
   guest pveversion
 }
