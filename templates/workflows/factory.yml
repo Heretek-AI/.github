@@ -11,7 +11,7 @@ name: Factory
 on:
   issues:
     types: [labeled]
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers] manual opt-in trigger; execution gated on MEMBER/OWNER/COLLABORATOR association plus an explicit /factory repair command prefix, least-privilege permissions, no PR-code execution.
     types: [created]
 
 permissions: {}
@@ -25,6 +25,10 @@ jobs:
     permissions:
       issues: read
       contents: read
-    uses: Heretek-AI/.github/.github/workflows/factory-dispatch.yml@83f75528324b9c988378d25922afa820fc39d957
+    # Pinned to PR #94 commit 06b3386 (sha_pinning_required=true compliant; no
+    # @main). Bump this SHA to the merged main SHA immediately upon merging
+    # #94 via sync-fleet.sh or a follow-up commit.
+    uses: Heretek-AI/.github/.github/workflows/factory-dispatch.yml@06b338647bb7d5fd544359a48f53fe57cfc0a469
     with:
       action: ${{ github.event.action == 'created' && 'repair' || 'run' }}
+    secrets: inherit # zizmor: ignore[secrets-inherit] required to pass the selected org FACTORY_APP_ID/FACTORY_APP_PRIVATE_KEY into the reusable dispatch guard; the guard fails closed when credentials are absent.
