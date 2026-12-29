@@ -1,0 +1,19 @@
+# OPT-IN: runs a test script on a clean, throwaway Proxmox VE.
+# Guide: https://github.com/Heretek-AI/.github/blob/main/docs/proxmox-test.md
+#
+# Replace the all-zero pin with the current commit of Heretek-AI/.github main.
+name: Proxmox test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  proxmox:
+    uses: Heretek-AI/.github/.github/workflows/proxmox-test.yml@0000000000000000000000000000000000000000 # main
+    with:
+      test: tests/proxmox.sh

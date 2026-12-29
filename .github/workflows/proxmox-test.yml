@@ -1,0 +1,53 @@
+name: Proxmox test
+
+# Runs a repository's own test script on a clean, throwaway Proxmox VE. It runs
+# on GitHub's machines, so pull requests from anyone are safe to test.
+# See docs/proxmox-test.md and templates/workflows/proxmox-test.yml.
+
+on:
+  workflow_call:
+    inputs:
+      test:
+        description: Path of the test script. It runs as root on Proxmox, from a copy of the repository, and passes when it exits with 0.
+        type: string
+        required: true
+      arguments:
+        description: Arguments for the test script, separated by spaces.
+        type: string
+        default: ""
+      timeout_minutes:
+        description: How long the whole job may take. Making the Proxmox image takes about 5 minutes once a week.
+        type: number
+        default: 45
+
+permissions:
+  contents: read
+
+jobs:
+  proxmox:
+    name: Test on Proxmox
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: $/.github/actions/proxmox-vm
+
+      - name: Copy the repository to Proxmox
+        run: proxmox-vm copy "$GITHUB_WORKSPACE" /root/project
+
+      - name: Run the test
+        env:
+          TEST: ${{ inputs.test }}
+          ARGUMENTS: ${{ inputs.arguments }}
+        run: |
+          read -ra arguments <<<"$ARGUMENTS"
+          proxmox-vm run "cd /root/project && $(printf '%q ' bash "$TEST" "${arguments[@]}")"
+
+      - name: Show what Proxmox logged
+        if: failure()
+        run: |
+          proxmox-vm run 'pct list; journalctl -b -p warning --no-pager | tail -n 100' ||
+            grep -v audit ~/.cache/proxmox-vm/console.log | tail -n 300

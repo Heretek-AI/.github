@@ -1,0 +1,44 @@
+name: Throwaway Proxmox
+description: Start a clean Proxmox VE inside the job, and put `proxmox-vm` on the PATH to use it.
+
+# Needs a Linux machine with KVM, such as GitHub's own ubuntu runners.
+# The disk image takes about five minutes to make, so it is kept for a week.
+
+runs:
+  using: composite
+  steps:
+    - name: Install QEMU and allow KVM
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -yq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
+        sudo chmod 666 /dev/kvm
+        sudo install -m 755 "$GITHUB_ACTION_PATH/proxmox-vm.sh" /usr/local/bin/proxmox-vm
+
+    - name: Name this week's image
+      id: image
+      shell: bash
+      run: echo "key=proxmox-vm-$(date -u +%G-%V)-$(sha256sum "$GITHUB_ACTION_PATH/proxmox-vm.sh" | cut -c1-16)" >>"$GITHUB_OUTPUT"
+
+    - name: Get this week's image
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/proxmox-vm
+        key: ${{ steps.image.outputs.key }}
+
+    - name: Make the image
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: proxmox-vm build
+
+    - name: Keep the image
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/proxmox-vm
+        key: ${{ steps.image.outputs.key }}
+
+    - name: Start Proxmox
+      shell: bash
+      run: proxmox-vm start

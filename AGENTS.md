@@ -10,8 +10,9 @@ Canonical agent instructions for `Heretek-AI/.github` (the organization control 
 | Organization labels | `labels.json` | `bash scripts/sync-labels.sh --update <owner/repo>` |
 | Org Actions allowlist | `org-actions-allowlist.json` (`schema_version: 1`) | `bash scripts/harden-org.sh [--dry-run]` (validated by `ci.yml` and `lefthook.yml`) |
 | Unified LLM provider profiles | `llm-profiles.json` | `bash scripts/set-llm-profile.sh <profile>` |
-| Reusable workflows | `.github/workflows/{checks,hygiene,secrets,ocr-review,triage,resolve-runner,security-scan,sast-semgrep,code-quality,dead-code-and-deps,secfoo-audit}.yml` | `uvx "zizmor@1.33.1" --format=plain .` |
+| Reusable workflows | `.github/workflows/{checks,proxmox-test,hygiene,secrets,ocr-review,triage,resolve-runner,security-scan,sast-semgrep,code-quality,dead-code-and-deps,secfoo-audit}.yml` | `uvx "zizmor@1.33.1" --format=plain .` |
 | Shared required checks | `.github/workflows/checks.yml`, `templates/workflows/checks.yml`, `docs/required-checks.md` | `uvx "zizmor@1.33.1" --format=plain .` (blocking; opt-in caller, one `Required` result per repository) |
+| Test scripts on a throwaway Proxmox VE | `.github/workflows/proxmox-test.yml`, `.github/actions/proxmox-vm/`, `templates/workflows/proxmox-test.yml`, `docs/proxmox-test.md` | `.github/workflows/proxmox-selftest.yml` runs `scripts/test/proxmox-container.sh` on it |
 | Managed dead-code/quality callers (advisory) | `templates/workflows/{dead-code-and-deps,code-quality}.yml` via `scripts/sync-fleet.sh` | `bash scripts/sync-fleet.sh --dry-run --tier 1` |
 | Agent-assisted triage (workflow, scripts, label vocabulary) | `.github/workflows/triage.yml`, `templates/workflows/triage.yml`, `scripts/triage/`, `docs/triage.md`, `labels.json` (triage labels) | `jq empty labels.json && node --test "scripts/triage/test/*.test.js" && uvx "zizmor@1.33.1" --format=plain .` (manual caller install; not seeded by `scripts/sync-fleet.sh`) |
 | Shared Agent Skills | `skills/*/SKILL.md` | `bash scripts/validate-skills.sh` |
