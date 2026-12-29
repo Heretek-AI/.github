@@ -55,8 +55,7 @@ wait_for() { # seconds command...
 
 stop() {
   local pid
-  [[ -f "$STATE/qemu.pid" ]] || return 0
-  pid="$(cat "$STATE/qemu.pid")"
+  pid="$(cat "$STATE/qemu.pid" 2>/dev/null)" || return 0
   kill "$pid" 2>/dev/null || true
   while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
   rm -f "$STATE/qemu.pid" "$STATE/run.qcow2"
@@ -154,7 +153,8 @@ EOF
 
 wait_off() {
   local pid
-  pid="$(cat "$STATE/qemu.pid")"
+  # QEMU removes the file when it exits, so without it the machine is already off.
+  pid="$(cat "$STATE/qemu.pid" 2>/dev/null)" || return 0
   for _ in $(seq 60); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 1

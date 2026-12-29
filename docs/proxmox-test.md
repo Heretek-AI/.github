@@ -35,13 +35,17 @@ most runs skip that.
 
 ## On your own machine
 
-Any Linux machine with KVM can run the same thing. It needs `qemu-system-x86`,
-`qemu-utils` and `cloud-image-utils`:
+Any 64-bit Intel or AMD machine with Linux and KVM can run the same thing. It
+needs `qemu-system-x86`, `qemu-utils` and `cloud-image-utils`. From your
+repository's folder:
 
 ```sh
-.github/actions/proxmox-vm/proxmox-vm.sh build
-.github/actions/proxmox-vm/proxmox-vm.sh start
-.github/actions/proxmox-vm/proxmox-vm.sh copy . /root/project
-.github/actions/proxmox-vm/proxmox-vm.sh run bash /root/project/tests/proxmox.sh
-.github/actions/proxmox-vm/proxmox-vm.sh stop
+git clone --depth 1 https://github.com/Heretek-AI/.github ../heretek-shared
+vm=../heretek-shared/.github/actions/proxmox-vm/proxmox-vm.sh
+
+$vm build   # once, takes about five minutes
+$vm start
+$vm copy . /root/project
+$vm run 'cd /root/project && bash tests/proxmox.sh'
+$vm stop
 ```
