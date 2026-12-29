@@ -43,7 +43,8 @@ The first alert lists any part that can't be read. On private repositories, some
 | `GITHUB_WATCH_STATE_FILE` | Where the last state is kept |
 | `GITHUB_WATCH_WEBHOOK_URL` | IncidentRelay's generic webhook address |
 | `GITHUB_WATCH_WEBHOOK_TOKEN_FILE` | File with the token of the IncidentRelay route |
-| `GITHUB_WATCH_HEARTBEAT_URL_FILE` | Optional file with an address to call after each good run |
+| `GITHUB_WATCH_HEARTBEAT_URL` | Optional address to call after each good run, without its token, ending with `/` |
+| `GITHUB_WATCH_HEARTBEAT_TOKEN_FILE` | File with the last part of that address, its token |
 | `GITHUB_WATCH_PUBLISHERS` | Accounts that may publish releases. Default: `github-actions[bot]` |
 | `GITHUB_WATCH_IGNORE` | Patterns to leave out, such as `runners/app/*`, separated by commas |
 

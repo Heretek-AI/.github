@@ -207,7 +207,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
-        self.server.beats += 1
+        self.server.beats += self.path == "/push/beat-token"
         self.send_response(200)
         self.end_headers()
 
@@ -228,16 +228,18 @@ class RunTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         root = pathlib.Path(folder.name)
         address = f"http://127.0.0.1:{self.server.server_port}"
-        for name, text in {"gh": "gh-token", "hook": "hook-token", "beat": address}.items():
+        for name, text in {"gh": "gh-token", "hook": "hook-token", "beat": "beat-token"}.items():
             (root / name).write_text(text + "\n", encoding="utf-8")
         self.state = root / "state.json"
+        self.beat = root / "beat"
         env = {
             "ORG": "Example",
             "STATE_FILE": str(self.state),
             "TOKEN_FILE": str(root / "gh"),
             "WEBHOOK_URL": address,
             "WEBHOOK_TOKEN_FILE": str(root / "hook"),
-            "HEARTBEAT_URL_FILE": str(root / "beat"),
+            "HEARTBEAT_URL": address + "/push/",
+            "HEARTBEAT_TOKEN_FILE": str(root / "beat"),
         }
         patch = mock.patch.dict(os.environ, {f"GITHUB_WATCH_{k}": v for k, v in env.items()})
         patch.start()
@@ -281,6 +283,16 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.go("--dry-run"), 0)
         self.assertEqual((self.server.posts, self.server.beats), ([], 0))
         self.assertFalse(self.state.exists())
+
+    def test_heartbeat_file_cannot_pick_the_host(self) -> None:
+        for text in ("@example.com/", "http://example.com/", "../other", ""):
+            self.beat.write_text(text, encoding="utf-8")
+            self.assertEqual(self.go(), 1)
+            self.assertIn("heartbeat token", self.output.getvalue())
+        self.beat.write_text("beat-token", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GITHUB_WATCH_HEARTBEAT_URL": "http://127.0.0.1"}):
+            self.assertEqual(self.go(), 1)
+        self.assertEqual(self.server.beats, 0)
 
     def test_ignore_list(self) -> None:
         self.go()

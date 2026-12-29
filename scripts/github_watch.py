@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -124,6 +125,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
+def parse(raw: bytes) -> Any:
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
 def http(url: str, headers: dict[str, str] | None = None, body: Any = None) -> tuple[int, Any]:
     """Return (status, parsed JSON or None). Raises WatchError without an answer."""
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
@@ -140,10 +148,7 @@ def http(url: str, headers: dict[str, str] | None = None, body: Any = None) -> t
         return (429 if limited else error.code), None
     except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
         raise WatchError(f"no answer: {type(error).__name__}") from error
-    try:
-        return status, json.loads(raw)
-    except ValueError:
-        return status, None
+    return status, parse(raw)
 
 
 class GitHub:
@@ -611,6 +616,16 @@ def secret(name: str) -> str:
         raise WatchError(f"cannot read the file in GITHUB_WATCH_{name}_FILE") from error
 
 
+def heartbeat_address() -> str:
+    """Join the address and its token. The file must not be able to pick the host."""
+    base, token = setting("HEARTBEAT_URL"), secret("HEARTBEAT_TOKEN")
+    if not base.endswith("/"):
+        raise WatchError("GITHUB_WATCH_HEARTBEAT_URL must end with /")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+        raise WatchError("the heartbeat token may hold only letters, digits, - and _")
+    return base + token
+
+
 def sign_in() -> str:
     if os.environ.get("GITHUB_WATCH_TOKEN_FILE"):
         return secret("TOKEN")
@@ -654,8 +669,8 @@ def run(dry_run: bool) -> None:
         for event in limit(events):
             deliver(event, org, url, token)
     save_state(state_path, merge_state(state, surfaces, refused))
-    if os.environ.get("GITHUB_WATCH_HEARTBEAT_URL_FILE"):
-        status, _ = http(secret("HEARTBEAT_URL"))
+    if os.environ.get("GITHUB_WATCH_HEARTBEAT_URL"):
+        status, _ = http(heartbeat_address())
         if not 200 <= status < 300:
             raise WatchError(f"the heartbeat was refused: HTTP {status}")
     log({"event": "done", "changes": len(events), "refused": refused})
