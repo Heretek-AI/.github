@@ -99,6 +99,8 @@ Suites: $SUITE
 Components: pve-no-subscription
 Signed-By: $keyring
 EOR
+# Without this grub-pc does not know which disk to write to, and fails to install.
+echo "grub-pc grub-pc/install_devices multiselect /dev/vda" | debconf-set-selections
 apt-get update -q
 apt-get full-upgrade -yq
 apt-get install -yq proxmox-default-kernel
